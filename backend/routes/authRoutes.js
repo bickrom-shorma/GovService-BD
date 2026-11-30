@@ -137,6 +137,12 @@ router.post('/login', async (req, res) => {
       });
     }
 
+    if (email.length > 191 || password.length > 128) {
+      return res.status(401).json({
+        message: 'Invalid email or password.'
+      });
+    }
+
     const [users] = await db.query(
       'SELECT * FROM users WHERE email = ?',
       [email]

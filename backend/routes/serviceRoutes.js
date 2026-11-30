@@ -193,7 +193,8 @@ router.get('/:id', async (req, res) => {
 
     const lastDash = id.lastIndexOf('-');
     const categoryId = lastDash > 0 ? id.substring(0, lastDash) : '';
-    const serviceIndex = lastDash > 0 ? Number(id.substring(lastDash + 1)) : -1;
+    const rawIndex = lastDash > 0 ? id.substring(lastDash + 1) : '';
+    const serviceIndex = /^\d+$/.test(rawIndex) ? Number(rawIndex) : -1;
 
     const category = servicesData[categoryId];
     const serviceName = category?.services?.[serviceIndex];

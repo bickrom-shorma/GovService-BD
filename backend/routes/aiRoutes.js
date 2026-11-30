@@ -5,9 +5,10 @@ const router = express.Router();
 
 let aiClient = null;
 function getAIClient() {
-  if (!aiClient && process.env.GEMINI_API_KEY) {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!aiClient && apiKey) {
     aiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -21,20 +22,50 @@ function getAIClient() {
 // AI Assistant API
 router.post('/chat', async (req, res) => {
   try {
-    const client = getAIClient();
-    if (!client) {
-      return res.status(503).json({
-        message: 'AI Assistant is not configured. Please add GEMINI_API_KEY in Settings > Secrets.'
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) {
+      return res.status(400).json({
+        message: 'Invalid request body.'
       });
     }
 
-    const message = String(req.body.message || '').trim();
-    const language = req.body.language === 'bn' ? 'bn' : 'en';
-    const history = Array.isArray(req.body.history) ? req.body.history : [];
+    if (typeof body.message !== 'string') {
+      return res.status(400).json({
+        message: 'Please enter a valid text message.'
+      });
+    }
 
+    const message = body.message.trim();
     if (!message) {
       return res.status(400).json({
         message: 'Please enter a message.'
+      });
+    }
+
+    if (message.length > 4000) {
+      return res.status(400).json({
+        message: 'Message must be 4000 characters or fewer.'
+      });
+    }
+
+    if (body.language !== undefined && body.language !== null && typeof body.language !== 'string') {
+      return res.status(400).json({
+        message: 'Invalid language parameter.'
+      });
+    }
+    const language = body.language === 'bn' ? 'bn' : 'en';
+
+    if (body.history !== undefined && body.history !== null && !Array.isArray(body.history)) {
+      return res.status(400).json({
+        message: 'Conversation history must be an array.'
+      });
+    }
+    const history = Array.isArray(body.history) ? body.history : [];
+
+    const client = getAIClient();
+    if (!client) {
+      return res.status(503).json({
+        message: 'AI Assistant is not configured. Please set GEMINI_API_KEY on the server.'
       });
     }
 
@@ -64,7 +95,7 @@ Strict Rules:
       .filter((item) => item && typeof item.text === 'string' && item.text.trim())
       .map((item) => ({
         role: item.sender === 'user' ? 'user' : 'model',
-        parts: [{ text: item.text.trim() }],
+        parts: [{ text: item.text.trim().slice(0, 4000) }],
       }));
 
     const contents = [

@@ -15,7 +15,7 @@ let mockActive = !dbHost;
 let pool = null;
 if (!mockActive) {
   try {
-    pool = mysql.createPool({
+    const poolConfig = {
       host: dbHost,
       port: dbPort,
       user: dbUser,
@@ -24,8 +24,14 @@ if (!mockActive) {
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,
-      connectTimeout: 2000,
-    });
+      connectTimeout: Number(process.env.DB_CONNECT_TIMEOUT) || 5000,
+    };
+    if (String(process.env.DB_SSL || '').toLowerCase() === 'true') {
+      poolConfig.ssl = {
+        rejectUnauthorized: String(process.env.DB_SSL_REJECT_UNAUTHORIZED || '').toLowerCase() !== 'false',
+      };
+    }
+    pool = mysql.createPool(poolConfig);
   } catch (err) {
     console.warn('[GovService-BD] MySQL pool init failed — in-memory fallback active:', err.message);
     mockActive = true;

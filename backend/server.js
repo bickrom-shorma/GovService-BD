@@ -18,10 +18,11 @@ const serviceRoutes = require('./routes/serviceRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
+app.set('trust proxy', 1);
 
 const allowedCorsOrigins = String(process.env.CORS_ORIGIN || '')
   .split(',')
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 app.use((req, res, next) => {
@@ -232,10 +233,7 @@ app.use((err, req, res, next) => {
 
   console.error('[GovService-BD] Server error:', err.message);
   if (err.code === 'ECONNREFUSED' || err.code === 'PROTOCOL_CONNECTION_LOST') {
-    if (req.method === 'GET') {
-      return res.json(req.path.endsWith('s') || req.path.endsWith('s/') ? [] : {});
-    }
-    return res.status(503).json({ error: 'Service temporarily unavailable (database offline)' });
+    return res.status(503).json({ message: 'Service temporarily unavailable (database offline).' });
   }
 
   const statusCode = Number(err.status || err.statusCode);
