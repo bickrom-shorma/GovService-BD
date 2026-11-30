@@ -81,14 +81,35 @@ router.post('/', verifyToken, async (req, res) => {
     }
 
     let cleanServiceIndex = null;
-    if (service_index !== undefined && service_index !== null && service_index !== '') {
-      const parsedIndex = Number(service_index);
-      if (!Number.isInteger(parsedIndex) || parsedIndex < 0) {
+    if (service_index !== undefined && service_index !== null) {
+      if (typeof service_index === 'string') {
+        const trimmed = service_index.trim();
+        if (trimmed !== '') {
+          if (!/^\d+$/.test(trimmed)) {
+            return res.status(400).json({
+              message: 'Service index must be a non-negative integer.'
+            });
+          }
+          const parsedIndex = Number(trimmed);
+          if (!Number.isSafeInteger(parsedIndex)) {
+            return res.status(400).json({
+              message: 'Service index must be a non-negative integer.'
+            });
+          }
+          cleanServiceIndex = parsedIndex;
+        }
+      } else if (typeof service_index === 'number') {
+        if (!Number.isSafeInteger(service_index) || service_index < 0) {
+          return res.status(400).json({
+            message: 'Service index must be a non-negative integer.'
+          });
+        }
+        cleanServiceIndex = service_index;
+      } else {
         return res.status(400).json({
           message: 'Service index must be a non-negative integer.'
         });
       }
-      cleanServiceIndex = parsedIndex;
     }
 
     const [existing] = await db.query(

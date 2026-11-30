@@ -84,6 +84,7 @@ async function getPersonalDocColumns() {
 const handleDocumentUpload = (req, res, next) => {
   upload.single('document')(req, res, (err) => {
     if (err) {
+      removeUploadedFileSafely(req.file?.path);
       return res.status(400).json({
         message: err.message || 'Invalid document upload.'
       });
@@ -299,8 +300,8 @@ router.get('/:id/download', verifyToken, async (req, res) => {
     }
 
     const ext = path.extname(resolved.safeFileName);
-    const baseDocName = String(doc.document_name || 'document').replace(/[\r\n"]/g, '_').trim() || 'document';
-    const downloadName = baseDocName.endsWith(ext)
+    const baseDocName = String(doc.document_name || 'document').replace(/[\r\n"/\\]/g, '_').trim() || 'document';
+    const downloadName = baseDocName.toLowerCase().endsWith(ext.toLowerCase())
       ? baseDocName
       : `${baseDocName}${ext}`;
     const asciiFallback = downloadName.replace(/[^\x20-\x7E]/g, '_') || `document${ext}`;
@@ -365,11 +366,17 @@ router.delete('/:id', verifyToken, async (req, res) => {
 
     const resolved = resolveStoredFilePath(documents[0].file_name);
 
-    await db.query(
+    const [deleteResult] = await db.query(
       `DELETE FROM personal_documents
        WHERE id = ? AND user_id = ?`,
       [documentId, req.user.id]
     );
+
+    if (deleteResult.affectedRows === 0) {
+      return res.status(404).json({
+        message: 'Document not found.'
+      });
+    }
 
     let fileDeleted = false;
     if (resolved && isExistingFile(resolved.resolvedPath)) {

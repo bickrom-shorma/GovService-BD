@@ -40,6 +40,13 @@ try {
     if (parsed?.autoInc && typeof parsed.autoInc === 'object') {
       Object.assign(autoInc, parsed.autoInc);
     }
+    for (const key of Object.keys(tables)) {
+      const maxId = tables[key].reduce((max, row) => {
+        const id = Number(row?.id) || 0;
+        return id > max ? id : max;
+      }, 0);
+      autoInc[key] = Math.max(Number(autoInc[key]) || 1, maxId + 1);
+    }
   }
 } catch {
   // Start with clean in-memory tables if snapshot cannot be read
@@ -314,11 +321,18 @@ async function executeQuery(q, upper, params) {
   }
 
   if (upper.startsWith('INSERT INTO SAVED_SERVICES')) {
+    const userId = Number(params[0]);
+    const serviceKey = params[1];
+    if (tables.saved_services.some((s) => s.user_id === userId && s.service_key === serviceKey)) {
+      const err = new Error(`Duplicate entry '${userId}-${serviceKey}' for key 'uq_user_service'`);
+      err.code = 'ER_DUP_ENTRY';
+      throw err;
+    }
     const id = autoInc.saved_services++;
     const item = {
       id,
-      user_id: Number(params[0]),
-      service_key: params[1],
+      user_id: userId,
+      service_key: serviceKey,
       category_id: params[2] || null,
       service_index: params[3] ?? null,
       service_name: params[4],
@@ -393,6 +407,11 @@ async function executeQuery(q, upper, params) {
       (c) => c.user_id === userId && c.service_key === serviceKey && c.document_name === docName
     );
     if (existing) {
+      if (!upper.includes('ON DUPLICATE KEY UPDATE')) {
+        const err = new Error(`Duplicate entry '${userId}-${serviceKey}-${docName}' for key 'uq_user_service_doc'`);
+        err.code = 'ER_DUP_ENTRY';
+        throw err;
+      }
       existing.is_completed = isCompleted;
       existing.updated_at = nowIso();
       return [{ insertId: existing.id, affectedRows: 1 }, []];

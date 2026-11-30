@@ -15,11 +15,12 @@ const storage = multer.diskStorage({
   },
 
   filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
     const uniqueName =
       Date.now() +
       '-' +
       Math.round(Math.random() * 1E9) +
-      path.extname(file.originalname);
+      ext;
 
     cb(null, uniqueName);
   }
