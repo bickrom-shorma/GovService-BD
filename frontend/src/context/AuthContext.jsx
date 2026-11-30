@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest } from '../utils/api';
+import { AUTH_UNAUTHORIZED_EVENT, apiRequest } from '../utils/api';
 
 const AuthContext = createContext(null);
 
@@ -57,6 +57,15 @@ export function AuthProvider({ children }) {
     setUser(null);
   }, []);
 
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      clearSession();
+      setLoading(false);
+    };
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
+    return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
+  }, [clearSession]);
+
   const refreshUser = useCallback(async () => {
     const currentToken = localStorage.getItem('token');
     if (!isTokenUsable(currentToken)) {
@@ -81,9 +90,18 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const currentToken = localStorage.getItem('token');
-    if (!currentToken) return;
-    if (!isTokenUsable(currentToken)) {
-      return;
+    if (!currentToken || !isTokenUsable(currentToken)) {
+      let active = true;
+      Promise.resolve().then(() => {
+        if (!active) return;
+        if (currentToken) {
+          clearSession();
+        }
+        setLoading(false);
+      });
+      return () => {
+        active = false;
+      };
     }
     let active = true;
     apiRequest('/api/auth/me')
@@ -137,7 +155,7 @@ export function AuthProvider({ children }) {
         token,
         loading,
         isAuthenticated: Boolean(!loading && token && user),
-        isAdmin: Boolean(!loading && user?.role === 'admin'),
+        isAdmin: Boolean(!loading && user && user.role === 'admin'),
         login,
         register,
         logout,

@@ -2,22 +2,53 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const db = require('../config/db');
-const { ensureManagedServicesTable } = require('../config/schemaEnsure');
 const verifyToken = require('../middleware/authMiddleware');
 const requireAdmin = require('../middleware/adminMiddleware');
+const { ensureManagedServicesTable } = require('../config/schemaEnsure');
 
 const router = express.Router();
+const RESOLVED_UPLOAD_DIR = path.resolve(path.join(__dirname, '../uploads'));
 
-const uploadDir = path.join(__dirname, '../uploads');
-
-// All admin routes require authentication + admin role
 router.use(verifyToken, requireAdmin);
 
-// GET: Admin dashboard statistics
+function parsePositiveIntId(raw) {
+  const str = String(raw ?? '').trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+function parseJsonField(val, fallback) {
+  if (!val) return fallback;
+  if (typeof val === 'object') return val;
+  try {
+    return JSON.parse(val);
+  } catch {
+    return fallback;
+  }
+}
+
+function removeUploadedFileSafely(fileName) {
+  if (typeof fileName !== 'string' || !fileName.trim()) return;
+  const safeFileName = path.basename(fileName.trim());
+  if (!safeFileName || safeFileName === '.' || safeFileName === '..') return;
+  const resolved = path.resolve(RESOLVED_UPLOAD_DIR, safeFileName);
+  if (!resolved.startsWith(RESOLVED_UPLOAD_DIR + path.sep)) return;
+  try {
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {
+    // Ignore file cleanup failure
+  }
+}
+
+// Get Admin Dashboard Statistics
 router.get('/stats', async (req, res) => {
   try {
-    if (db.isMockMode()) {
-      const [rows] = await db.query(
+    let rows;
+    try {
+      [rows] = await db.query(
         `SELECT
           (SELECT COUNT(*) FROM users) AS totalUsers,
           (SELECT COUNT(*) FROM personal_documents) AS totalDocuments,
@@ -26,44 +57,30 @@ router.get('/stats', async (req, res) => {
           (SELECT COUNT(*) FROM feedback_reports WHERE status = 'pending') AS pendingFeedback,
           (SELECT COUNT(*) FROM managed_services) AS totalManagedServices`
       );
-      return res.status(200).json({ stats: rows[0] });
+    } catch (err) {
+      if (err && err.code === 'ER_NO_SUCH_TABLE' && await ensureManagedServicesTable()) {
+        [rows] = await db.query(
+          `SELECT
+            (SELECT COUNT(*) FROM users) AS totalUsers,
+            (SELECT COUNT(*) FROM personal_documents) AS totalDocuments,
+            (SELECT COUNT(*) FROM saved_services) AS totalSavedServices,
+            (SELECT COUNT(*) FROM feedback_reports) AS totalFeedback,
+            (SELECT COUNT(*) FROM feedback_reports WHERE status = 'pending') AS pendingFeedback,
+            (SELECT COUNT(*) FROM managed_services) AS totalManagedServices`
+        );
+      } else {
+        throw err;
+      }
     }
 
-    await ensureManagedServicesTable();
-
-    const safeCount = async (sql, fallback = 0) => {
-      try {
-        const [r] = await db.query(sql);
-        return Number(r?.[0]?.cnt ?? 0);
-      } catch {
-        return fallback;
-      }
-    };
-
-    const [
-      totalUsers,
-      totalDocuments,
-      totalSavedServices,
-      totalFeedback,
-      pendingFeedback,
-      totalManagedServices,
-    ] = await Promise.all([
-      safeCount('SELECT COUNT(*) AS cnt FROM users'),
-      safeCount('SELECT COUNT(*) AS cnt FROM personal_documents'),
-      safeCount('SELECT COUNT(*) AS cnt FROM saved_services'),
-      safeCount('SELECT COUNT(*) AS cnt FROM feedback_reports'),
-      safeCount("SELECT COUNT(*) AS cnt FROM feedback_reports WHERE status = 'pending'"),
-      safeCount('SELECT COUNT(*) AS cnt FROM managed_services'),
-    ]);
-
     return res.status(200).json({
-      stats: {
-        totalUsers,
-        totalDocuments,
-        totalSavedServices,
-        totalFeedback,
-        pendingFeedback,
-        totalManagedServices,
+      stats: rows[0] || {
+        totalUsers: 0,
+        totalDocuments: 0,
+        totalSavedServices: 0,
+        totalFeedback: 0,
+        pendingFeedback: 0,
+        totalManagedServices: 0,
       }
     });
   } catch (error) {
@@ -72,224 +89,210 @@ router.get('/stats', async (req, res) => {
   }
 });
 
-// GET: List all users (never return password_hash)
+// Get All Users
 router.get('/users', async (req, res) => {
   try {
-    const [rows] = await db.query(
-      'SELECT * FROM users ORDER BY created_at DESC'
+    const [users] = await db.query(
+      'SELECT id, full_name, email, phone, role, is_active, created_at FROM users ORDER BY id DESC'
     );
-
-    const users = rows.map(({ password_hash: _passwordHash, ...u }) => ({
-      id: u.id,
-      full_name: u.full_name,
-      email: u.email,
-      phone: u.phone ?? null,
-      role: u.role || 'user',
-      is_active: u.is_active ?? 1,
-      created_at: u.created_at ?? null,
-    }));
-
     return res.status(200).json({ users });
   } catch (error) {
-    console.error('Admin list users error:', error.message);
+    console.error('Admin get users error:', error.message);
     return res.status(500).json({ message: 'Failed to retrieve users.' });
   }
 });
 
-// PATCH: Update user role or active status
-router.patch('/users/:id', async (req, res) => {
+// Update User Role or Active Status
+router.put('/users/:id', async (req, res) => {
   try {
-    const targetId = Number(req.params.id);
-    const { role, is_active } = req.body;
-
-    if (!['user', 'admin'].includes(role)) {
-      return res.status(400).json({ message: 'Role must be "user" or "admin".' });
+    const targetId = parsePositiveIntId(req.params.id);
+    if (!targetId) {
+      return res.status(404).json({ message: 'User not found.' });
     }
 
-    if (targetId === req.user.id && (role !== 'admin' || Number(is_active) === 0)) {
+    const [existingUsers] = await db.query(
+      'SELECT id, role, is_active FROM users WHERE id = ?',
+      [targetId]
+    );
+    if (existingUsers.length === 0) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
+
+    const current = existingUsers[0];
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+
+    const nextRole = body.role !== undefined ? String(body.role).trim() : current.role;
+    const nextIsActive =
+      body.is_active !== undefined ? (Number(body.is_active) ? 1 : 0) : Number(current.is_active ?? 1);
+
+    if (!['user', 'admin'].includes(nextRole)) {
+      return res.status(400).json({ message: 'Invalid user role.' });
+    }
+
+    if (targetId === Number(req.user.id) && (nextRole !== 'admin' || nextIsActive === 0)) {
       return res.status(400).json({
         message: 'You cannot demote or deactivate your own administrator account.'
       });
     }
 
-    const activeFlag = is_active === undefined ? 1 : Number(Boolean(is_active));
+    await db.query(
+      'UPDATE users SET role = ?, is_active = ? WHERE id = ?',
+      [nextRole, nextIsActive, targetId]
+    );
 
-    let result;
-    try {
-      [result] = await db.query(
-        'UPDATE users SET role = ?, is_active = ? WHERE id = ?',
-        [role, activeFlag, targetId]
-      );
-    } catch (updateErr) {
-      if (updateErr && updateErr.code === 'ER_BAD_FIELD_ERROR') {
-        [result] = await db.query(
-          'UPDATE users SET role = ? WHERE id = ?',
-          [role, targetId]
-        );
-      } else {
-        throw updateErr;
+    return res.status(200).json({
+      message: 'User updated successfully!',
+      user: {
+        id: targetId,
+        role: nextRole,
+        is_active: nextIsActive,
       }
-    }
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ message: 'User not found.' });
-    }
-
-    return res.status(200).json({ message: 'User updated successfully!' });
+    });
   } catch (error) {
     console.error('Admin update user error:', error.message);
     return res.status(500).json({ message: 'Failed to update user.' });
   }
 });
 
-// GET: List all feedback reports
+// Get All Feedback & Reports
 router.get('/feedback', async (req, res) => {
   try {
     const [feedbacks] = await db.query(
       `SELECT f.*, u.full_name AS user_name, u.email AS user_email
        FROM feedback_reports f
        JOIN users u ON f.user_id = u.id
-       ORDER BY f.created_at DESC`
+       ORDER BY f.id DESC`
     );
-
     return res.status(200).json({ feedbacks });
   } catch (error) {
-    console.error('Admin list feedback error:', error.message);
-    return res.status(500).json({ message: 'Failed to retrieve feedback.' });
+    console.error('Admin get feedback error:', error.message);
+    return res.status(500).json({ message: 'Failed to retrieve feedback reports.' });
   }
 });
 
-// PATCH: Update feedback status and admin response
-router.patch('/feedback/:id', async (req, res) => {
+// Update Feedback Status & Admin Response
+router.put('/feedback/:id', async (req, res) => {
   try {
-    const { id } = req.params;
-    const status = String(req.body.status || '').trim();
-    const admin_response = String(req.body.admin_response || '').trim();
+    const feedbackId = parsePositiveIntId(req.params.id);
+    if (!feedbackId) {
+      return res.status(404).json({ message: 'Feedback or report not found.' });
+    }
+
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const status = typeof body.status === 'string' ? body.status.trim() : 'reviewed';
+    const adminResponse =
+      body.admin_response !== undefined && body.admin_response !== null
+        ? String(body.admin_response).trim()
+        : null;
 
     if (!['pending', 'reviewed', 'resolved'].includes(status)) {
-      return res.status(400).json({
-        message: 'Status must be pending, reviewed, or resolved.'
-      });
+      return res.status(400).json({ message: 'Invalid feedback status.' });
     }
 
     const [result] = await db.query(
       'UPDATE feedback_reports SET status = ?, admin_response = ? WHERE id = ?',
-      [status, admin_response || null, id]
+      [status, adminResponse || null, feedbackId]
     );
 
     if (result.affectedRows === 0) {
-      return res.status(404).json({ message: 'Feedback report not found.' });
+      return res.status(404).json({ message: 'Feedback or report not found.' });
     }
 
-    return res.status(200).json({ message: 'Feedback updated successfully!' });
+    return res.status(200).json({
+      message: 'Feedback updated successfully!'
+    });
   } catch (error) {
     console.error('Admin update feedback error:', error.message);
     return res.status(500).json({ message: 'Failed to update feedback.' });
   }
 });
 
-// DELETE: Delete a feedback report
-router.delete('/feedback/:id', async (req, res) => {
-  try {
-    const [result] = await db.query(
-      'DELETE FROM feedback_reports WHERE id = ?',
-      [req.params.id]
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ message: 'Feedback report not found.' });
-    }
-
-    return res.status(200).json({ message: 'Feedback deleted successfully!' });
-  } catch (error) {
-    console.error('Admin delete feedback error:', error.message);
-    return res.status(500).json({ message: 'Failed to delete feedback.' });
-  }
-});
-
-// GET: Document management oversight (metadata only)
+// Get All Uploaded Documents
 router.get('/documents', async (req, res) => {
   try {
-    const [rows] = await db.query(
+    const [documents] = await db.query(
       `SELECT d.*, u.full_name AS user_name, u.email AS user_email
        FROM personal_documents d
        JOIN users u ON d.user_id = u.id
-       ORDER BY d.uploaded_at DESC`
+       ORDER BY d.id DESC`
     );
-
-    const documents = rows.map((d) => ({
-      id: d.id,
-      user_id: d.user_id,
-      document_name: d.document_name,
-      document_type: d.document_type ?? null,
-      file_name: d.file_name,
-      file_size: d.file_size ?? null,
-      mime_type: d.mime_type ?? null,
-      uploaded_at: d.uploaded_at ?? null,
-      user_name: d.user_name,
-      user_email: d.user_email,
-    }));
-
     return res.status(200).json({ documents });
   } catch (error) {
-    console.error('Admin list documents error:', error.message);
+    console.error('Admin get documents error:', error.message);
     return res.status(500).json({ message: 'Failed to retrieve documents.' });
   }
 });
 
-// DELETE: Remove a document during admin oversight
+// Delete Any Uploaded Document (Admin Moderation)
 router.delete('/documents/:id', async (req, res) => {
   try {
+    const documentId = parsePositiveIntId(req.params.id);
+    if (!documentId) {
+      return res.status(404).json({ message: 'Document not found.' });
+    }
+
     const [docs] = await db.query(
       'SELECT id, file_name FROM personal_documents WHERE id = ?',
-      [req.params.id]
+      [documentId]
     );
-
     if (docs.length === 0) {
       return res.status(404).json({ message: 'Document not found.' });
     }
 
-    const safeFileName = path.basename(docs[0].file_name);
-    const filePath = path.join(uploadDir, safeFileName);
-
-    await db.query('DELETE FROM personal_documents WHERE id = ?', [req.params.id]);
-
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    const [result] = await db.query(
+      'DELETE FROM personal_documents WHERE id = ?',
+      [documentId]
+    );
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: 'Document not found.' });
     }
 
-    return res.status(200).json({ message: 'Document removed successfully!' });
+    removeUploadedFileSafely(docs[0].file_name);
+
+    return res.status(200).json({
+      message: 'Document removed successfully!'
+    });
   } catch (error) {
     console.error('Admin delete document error:', error.message);
     return res.status(500).json({ message: 'Failed to remove document.' });
   }
 });
 
-// GET: List managed/custom services
+// Get All Managed Services
 router.get('/services', async (req, res) => {
   try {
-    await ensureManagedServicesTable();
-    const [services] = await db.query(
-      'SELECT * FROM managed_services ORDER BY updated_at DESC'
-    );
+    let rows;
+    try {
+      [rows] = await db.query('SELECT * FROM managed_services ORDER BY id DESC');
+    } catch (lookupErr) {
+      if (lookupErr && lookupErr.code === 'ER_NO_SUCH_TABLE' && await ensureManagedServicesTable()) {
+        [rows] = await db.query('SELECT * FROM managed_services ORDER BY id DESC');
+      } else {
+        throw lookupErr;
+      }
+    }
+
+    const services = rows.map((row) => ({
+      ...row,
+      required_documents: parseJsonField(row.required_documents, []),
+      application_steps: parseJsonField(row.application_steps, { online: [], offline: [] }),
+    }));
+
     return res.status(200).json({ services });
   } catch (error) {
-    if (error && error.code === 'ER_NO_SUCH_TABLE') {
-      return res.status(200).json({ services: [] });
-    }
-    console.error('Admin list services error:', error.message);
+    console.error('Admin get services error:', error.message);
     return res.status(500).json({ message: 'Failed to retrieve managed services.' });
   }
 });
 
-// POST: Create or upsert a managed service
+// Create or Update Managed Service Override
 router.post('/services', async (req, res) => {
   try {
-    await ensureManagedServicesTable();
-    const service_key = String(req.body.service_key || '').trim();
-    const category_id = String(req.body.category_id || '').trim();
-    const category_name = String(req.body.category_name || '').trim();
-    const service_name = String(req.body.service_name || '').trim();
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const service_key = typeof body.service_key === 'string' ? body.service_key.trim() : '';
+    const category_id = typeof body.category_id === 'string' ? body.category_id.trim() : '';
+    const category_name = typeof body.category_name === 'string' ? body.category_name.trim() : '';
+    const service_name = typeof body.service_name === 'string' ? body.service_name.trim() : '';
 
     if (!service_key || !category_id || !category_name || !service_name) {
       return res.status(400).json({
@@ -297,73 +300,139 @@ router.post('/services', async (req, res) => {
       });
     }
 
-    const requiredDocs = Array.isArray(req.body.required_documents)
-      ? req.body.required_documents
-      : String(req.body.required_documents || '')
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean);
+    if (
+      service_key.length > 120 ||
+      category_id.length > 100 ||
+      category_name.length > 255 ||
+      service_name.length > 255
+    ) {
+      return res.status(400).json({
+        message: 'One or more input fields exceed maximum allowed length.'
+      });
+    }
 
-    const applicationSteps =
-      req.body.application_steps && typeof req.body.application_steps === 'object'
-        ? req.body.application_steps
+    const overview = typeof body.overview === 'string' ? body.overview.trim() : '';
+    const estimated_cost =
+      typeof body.estimated_cost === 'string' && body.estimated_cost.trim()
+        ? body.estimated_cost.trim()
+        : 'To be verified';
+    const processing_time =
+      typeof body.processing_time === 'string' && body.processing_time.trim()
+        ? body.processing_time.trim()
+        : 'To be verified';
+    const relevant_office =
+      typeof body.relevant_office === 'string' && body.relevant_office.trim()
+        ? body.relevant_office.trim()
+        : 'To be verified';
+    const official_link = typeof body.official_link === 'string' ? body.official_link.trim() : '';
+    const office_information =
+      typeof body.office_information === 'string' ? body.office_information.trim() : '';
+    const is_active = body.is_active !== undefined ? (Number(body.is_active) ? 1 : 0) : 1;
+
+    let requiredDocsArray = [];
+    if (Array.isArray(body.required_documents)) {
+      requiredDocsArray = body.required_documents
+        .map((d) => String(d || '').trim())
+        .filter(Boolean);
+    } else if (typeof body.required_documents === 'string') {
+      requiredDocsArray = body.required_documents
+        .split('\n')
+        .map((d) => d.trim())
+        .filter(Boolean);
+    }
+
+    const applicationStepsObj =
+      body.application_steps && typeof body.application_steps === 'object'
+        ? {
+            online: Array.isArray(body.application_steps.online) ? body.application_steps.online : [],
+            offline: Array.isArray(body.application_steps.offline) ? body.application_steps.offline : [],
+          }
         : { online: [], offline: [] };
 
-    await db.query(
-      `INSERT INTO managed_services
-       (service_key, category_id, category_name, service_name, overview, estimated_cost,
-        processing_time, relevant_office, required_documents, application_steps, official_link, office_information, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         category_id = VALUES(category_id),
-         category_name = VALUES(category_name),
-         service_name = VALUES(service_name),
-         overview = VALUES(overview),
-         estimated_cost = VALUES(estimated_cost),
-         processing_time = VALUES(processing_time),
-         relevant_office = VALUES(relevant_office),
-         required_documents = VALUES(required_documents),
-         application_steps = VALUES(application_steps),
-         official_link = VALUES(official_link),
-         office_information = VALUES(office_information),
-         is_active = VALUES(is_active)`,
-      [
-        service_key,
-        category_id,
-        category_name,
-        service_name,
-        req.body.overview || '',
-        req.body.estimated_cost || 'To be verified',
-        req.body.processing_time || 'To be verified',
-        req.body.relevant_office || 'To be verified',
-        JSON.stringify(requiredDocs),
-        JSON.stringify(applicationSteps),
-        req.body.official_link || '',
-        req.body.office_information || '',
-        req.body.is_active === false ? 0 : 1,
-      ]
-    );
+    const params = [
+      service_key,
+      category_id,
+      category_name,
+      service_name,
+      overview,
+      estimated_cost,
+      processing_time,
+      relevant_office,
+      JSON.stringify(requiredDocsArray),
+      JSON.stringify(applicationStepsObj),
+      official_link,
+      office_information,
+      is_active,
+    ];
 
-    return res.status(201).json({ message: 'Service saved successfully!' });
+    const sql = `INSERT INTO managed_services
+      (service_key, category_id, category_name, service_name, overview, estimated_cost, processing_time, relevant_office, required_documents, application_steps, official_link, office_information, is_active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        category_id = VALUES(category_id),
+        category_name = VALUES(category_name),
+        service_name = VALUES(service_name),
+        overview = VALUES(overview),
+        estimated_cost = VALUES(estimated_cost),
+        processing_time = VALUES(processing_time),
+        relevant_office = VALUES(relevant_office),
+        required_documents = VALUES(required_documents),
+        application_steps = VALUES(application_steps),
+        official_link = VALUES(official_link),
+        office_information = VALUES(office_information),
+        is_active = VALUES(is_active)`;
+
+    try {
+      await db.query(sql, params);
+    } catch (insertErr) {
+      if (insertErr && insertErr.code === 'ER_NO_SUCH_TABLE' && await ensureManagedServicesTable()) {
+        await db.query(sql, params);
+      } else {
+        throw insertErr;
+      }
+    }
+
+    return res.status(200).json({
+      message: 'Service saved successfully!'
+    });
   } catch (error) {
     console.error('Admin save service error:', error.message);
     return res.status(500).json({ message: 'Failed to save service.' });
   }
 });
 
-// DELETE: Delete a managed service override
-router.delete('/services/:key', async (req, res) => {
+// Delete Managed Service Override
+router.delete('/services/:serviceKey', async (req, res) => {
   try {
-    const [result] = await db.query(
-      'DELETE FROM managed_services WHERE service_key = ?',
-      [req.params.key]
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ message: 'Managed service not found.' });
+    const serviceKey = String(req.params.serviceKey || '').trim();
+    if (!serviceKey) {
+      return res.status(400).json({ message: 'Service key is required.' });
     }
 
-    return res.status(200).json({ message: 'Managed service deleted successfully!' });
+    let result;
+    try {
+      [result] = await db.query(
+        'DELETE FROM managed_services WHERE service_key = ?',
+        [serviceKey]
+      );
+    } catch (deleteErr) {
+      if (deleteErr && deleteErr.code === 'ER_NO_SUCH_TABLE' && await ensureManagedServicesTable()) {
+        [result] = await db.query(
+          'DELETE FROM managed_services WHERE service_key = ?',
+          [serviceKey]
+        );
+      } else {
+        throw deleteErr;
+      }
+    }
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: 'Service not found.' });
+    }
+
+    return res.status(200).json({
+      message: 'Managed service deleted successfully!'
+    });
   } catch (error) {
     console.error('Admin delete service error:', error.message);
     return res.status(500).json({ message: 'Failed to delete managed service.' });

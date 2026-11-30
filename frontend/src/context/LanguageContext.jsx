@@ -127,10 +127,12 @@ export function LanguageProvider({ children }) {
 
   const feedbackStatusLabel = useCallback(
     (status) => {
-      const normalized = (status || 'pending').toLowerCase();
-      if (normalized === 'reviewed') return t('statusReviewed');
-      if (normalized === 'resolved') return t('statusResolved');
-      return t('statusPending');
+      const map = {
+        pending: t('statusPending'),
+        reviewed: t('statusReviewed'),
+        resolved: t('statusResolved'),
+      };
+      return map[status] || status;
     },
     [t]
   );

@@ -29,13 +29,7 @@ function Login() {
     try {
       const data = await login(trimmedEmail, password);
       const from = location.state?.from;
-      if (from) {
-        navigate(from, { replace: true });
-      } else if (data?.user?.role === 'admin') {
-        navigate('/admin', { replace: true });
-      } else {
-        navigate('/profile', { replace: true });
-      }
+      navigate(from || (data?.user?.role === 'admin' ? '/admin' : '/profile'), { replace: true });
     } catch (err) {
       setError({ raw: err.message, fallbackKey: 'loginFailedError' });
     } finally {

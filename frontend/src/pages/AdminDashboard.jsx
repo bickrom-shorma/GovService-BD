@@ -1,9 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
-import { apiRequest } from '../utils/api';
+import { useEffect, useState } from 'react';
+import servicesData from '../data/services';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { apiRequest } from '../utils/api';
 import './AdminDashboard.css';
 
+const initialServiceForm = {
+  service_key: '',
+  category_id: Object.keys(servicesData)[0] || 'nid',
+  service_name: '',
+  estimated_cost: '',
+  processing_time: '',
+  official_link: '',
+  overview: '',
+  required_documents_text: '',
+};
+
 function AdminDashboard() {
+  const { user: currentUser } = useAuth();
   const {
     t,
     categoryTitle,
@@ -12,7 +26,8 @@ function AdminDashboard() {
     feedbackTypeLabel,
     feedbackStatusLabel,
   } = useLanguage();
-  const [activeTab, setActiveTab] = useState('overview');
+
+  const [activeTab, setActiveTab] = useState('Overview');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState(null);
 
@@ -29,44 +44,9 @@ function AdminDashboard() {
   const [documents, setDocuments] = useState([]);
   const [managedServices, setManagedServices] = useState([]);
 
-  const [serviceForm, setServiceForm] = useState({
-    service_key: '',
-    category_id: 'nid',
-    category_name: 'NID Services',
-    service_name: '',
-    overview: '',
-    estimated_cost: 'To be verified',
-    processing_time: 'To be verified',
-    relevant_office: '',
-    required_documents: '',
-    official_link: '',
-    office_information: '',
-  });
-
-  const [replyDrafts, setReplyDrafts] = useState({});
-
-  const docTypeOptions = t('docTypeOptions');
-
-  const loadAdminData = useCallback(async () => {
-    try {
-      const [statsRes, usersRes, fbRes, docsRes, srvRes] = await Promise.all([
-        apiRequest('/api/admin/stats'),
-        apiRequest('/api/admin/users'),
-        apiRequest('/api/admin/feedback'),
-        apiRequest('/api/admin/documents'),
-        apiRequest('/api/admin/services'),
-      ]);
-      if (statsRes?.stats) setStats(statsRes.stats);
-      if (usersRes?.users) setUsers(usersRes.users);
-      if (fbRes?.feedbacks) setFeedbacks(fbRes.feedbacks);
-      if (docsRes?.documents) setDocuments(docsRes.documents);
-      if (srvRes?.services) setManagedServices(srvRes.services);
-    } catch (err) {
-      setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminLoadError' });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [serviceForm, setServiceForm] = useState(initialServiceForm);
+  const [savingService, setSavingService] = useState(false);
+  const [responseDrafts, setResponseDrafts] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -77,55 +57,102 @@ function AdminDashboard() {
       apiRequest('/api/admin/documents'),
       apiRequest('/api/admin/services'),
     ])
-      .then(([statsRes, usersRes, fbRes, docsRes, srvRes]) => {
+      .then(([statsRes, usersRes, fbRes, docsRes, svcRes]) => {
         if (!active) return;
         if (statsRes?.stats) setStats(statsRes.stats);
-        if (usersRes?.users) setUsers(usersRes.users);
-        if (fbRes?.feedbacks) setFeedbacks(fbRes.feedbacks);
-        if (docsRes?.documents) setDocuments(docsRes.documents);
-        if (srvRes?.services) setManagedServices(srvRes.services);
+        if (Array.isArray(usersRes?.users)) setUsers(usersRes.users);
+        if (Array.isArray(fbRes?.feedbacks)) {
+          setFeedbacks(fbRes.feedbacks);
+          const drafts = {};
+          fbRes.feedbacks.forEach((fb) => {
+            drafts[fb.id] = fb.admin_response || '';
+          });
+          setResponseDrafts(drafts);
+        }
+        if (Array.isArray(docsRes?.documents)) setDocuments(docsRes.documents);
+        if (Array.isArray(svcRes?.services)) setManagedServices(svcRes.services);
       })
       .catch((err) => {
-        if (active) {
-          setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminLoadError' });
-        }
+        if (!active) return;
+        setNotice({
+          type: 'danger',
+          raw: err.message,
+          fallbackKey: 'adminLoadError',
+        });
       })
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
     };
   }, []);
 
-  const handleUserUpdate = async (userId, nextRole, nextActive) => {
+  const handleToggleRole = async (targetUser) => {
     setNotice(null);
+    const nextRole = targetUser.role === 'admin' ? 'user' : 'admin';
     try {
-      await apiRequest(`/api/admin/users/${userId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ role: nextRole, is_active: nextActive }),
+      await apiRequest(`/api/admin/users/${targetUser.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ role: nextRole, is_active: targetUser.is_active }),
       });
+      setUsers((prev) =>
+        prev.map((u) => (u.id === targetUser.id ? { ...u, role: nextRole } : u))
+      );
       setNotice({ type: 'success', key: 'adminUserUpdated' });
-      await loadAdminData();
     } catch (err) {
-      setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminUserUpdateError' });
+      setNotice({
+        type: 'danger',
+        raw: err.message,
+        fallbackKey: 'adminUserUpdateError',
+      });
+    }
+  };
+
+  const handleToggleActive = async (targetUser) => {
+    setNotice(null);
+    const nextActive = targetUser.is_active ? 0 : 1;
+    try {
+      await apiRequest(`/api/admin/users/${targetUser.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ role: targetUser.role, is_active: nextActive }),
+      });
+      setUsers((prev) =>
+        prev.map((u) => (u.id === targetUser.id ? { ...u, is_active: nextActive } : u))
+      );
+      setNotice({ type: 'success', key: 'adminUserUpdated' });
+    } catch (err) {
+      setNotice({
+        type: 'danger',
+        raw: err.message,
+        fallbackKey: 'adminUserUpdateError',
+      });
     }
   };
 
   const handleFeedbackUpdate = async (fbId, nextStatus) => {
     setNotice(null);
+    const adminResponse = responseDrafts[fbId] || '';
     try {
       await apiRequest(`/api/admin/feedback/${fbId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: nextStatus,
-          admin_response: replyDrafts[fbId] ?? '',
-        }),
+        method: 'PUT',
+        body: JSON.stringify({ status: nextStatus, admin_response: adminResponse }),
       });
+      setFeedbacks((prev) =>
+        prev.map((fb) =>
+          fb.id === fbId
+            ? { ...fb, status: nextStatus, admin_response: adminResponse }
+            : fb
+        )
+      );
       setNotice({ type: 'success', key: 'adminFeedbackUpdated' });
-      await loadAdminData();
     } catch (err) {
-      setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminFeedbackUpdateError' });
+      setNotice({
+        type: 'danger',
+        raw: err.message,
+        fallbackKey: 'adminFeedbackUpdateError',
+      });
     }
   };
 
@@ -133,78 +160,100 @@ function AdminDashboard() {
     setNotice(null);
     try {
       await apiRequest(`/api/admin/documents/${docId}`, { method: 'DELETE' });
+      setDocuments((prev) => prev.filter((d) => d.id !== docId));
+      setStats((prev) => ({
+        ...prev,
+        totalDocuments: Math.max(0, Number(prev.totalDocuments || 0) - 1),
+      }));
       setNotice({ type: 'success', key: 'adminDocRemoved' });
-      await loadAdminData();
     } catch (err) {
-      setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminDocRemoveError' });
+      setNotice({
+        type: 'danger',
+        raw: err.message,
+        fallbackKey: 'adminDocRemoveError',
+      });
     }
   };
 
-  const handleSaveService = async (e) => {
+  const handleServiceSubmit = async (e) => {
     e.preventDefault();
     setNotice(null);
+    setSavingService(true);
+
+    const selectedCategory = servicesData[serviceForm.category_id];
+    const categoryName = selectedCategory?.title || serviceForm.category_id;
+    const requiredDocuments = serviceForm.required_documents_text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+
     try {
       await apiRequest('/api/admin/services', {
         method: 'POST',
-        body: JSON.stringify(serviceForm),
+        body: JSON.stringify({
+          service_key: serviceForm.service_key.trim(),
+          category_id: serviceForm.category_id,
+          category_name: categoryName,
+          service_name: serviceForm.service_name.trim(),
+          estimated_cost: serviceForm.estimated_cost.trim() || 'To be verified',
+          processing_time: serviceForm.processing_time.trim() || 'To be verified',
+          official_link: serviceForm.official_link.trim(),
+          overview: serviceForm.overview.trim(),
+          required_documents: requiredDocuments,
+        }),
       });
+      setServiceForm(initialServiceForm);
+      const svcRes = await apiRequest('/api/admin/services');
+      if (Array.isArray(svcRes?.services)) {
+        setManagedServices(svcRes.services);
+        setStats((prev) => ({ ...prev, totalManagedServices: svcRes.services.length }));
+      }
       setNotice({ type: 'success', key: 'adminServiceSaved' });
-      setServiceForm({
-        service_key: '',
-        category_id: 'nid',
-        category_name: 'NID Services',
-        service_name: '',
-        overview: '',
-        estimated_cost: 'To be verified',
-        processing_time: 'To be verified',
-        relevant_office: '',
-        required_documents: '',
-        official_link: '',
-        office_information: '',
-      });
-      await loadAdminData();
     } catch (err) {
-      setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminServiceSaveError' });
+      setNotice({
+        type: 'danger',
+        raw: err.message,
+        fallbackKey: 'adminServiceSaveError',
+      });
+    } finally {
+      setSavingService(false);
     }
   };
 
-  const handleDeleteManagedService = async (key) => {
+  const handleDeleteManagedService = async (serviceKey) => {
     setNotice(null);
     try {
-      await apiRequest(`/api/admin/services/${key}`, { method: 'DELETE' });
+      await apiRequest(`/api/admin/services/${encodeURIComponent(serviceKey)}`, {
+        method: 'DELETE',
+      });
+      setManagedServices((prev) => prev.filter((s) => s.service_key !== serviceKey));
+      setStats((prev) => ({
+        ...prev,
+        totalManagedServices: Math.max(0, Number(prev.totalManagedServices || 0) - 1),
+      }));
       setNotice({ type: 'success', key: 'adminServiceDeleted' });
-      await loadAdminData();
     } catch (err) {
-      setNotice({ type: 'danger', raw: err.message, fallbackKey: 'adminServiceDeleteError' });
+      setNotice({
+        type: 'danger',
+        raw: err.message,
+        fallbackKey: 'adminServiceDeleteError',
+      });
     }
   };
+
+  const tabs = [
+    { key: 'Overview', label: t('adminTabOverview') },
+    { key: 'Users', label: t('adminTabUsers') },
+    { key: 'Services', label: t('adminTabServices') },
+    { key: 'Feedback', label: t('adminTabFeedback') },
+    { key: 'Documents', label: t('adminTabDocuments') },
+  ];
 
   return (
     <div className="admin-container">
       <div className="admin-header">
-        <div>
-          <h2>{t('adminTitle')}</h2>
-          <p>{t('adminSubtitle')}</p>
-        </div>
-      </div>
-
-      <div className="admin-tabs">
-        {[
-          { id: 'overview', label: `📊 ${t('adminTabOverview')}` },
-          { id: 'users', label: `👥 ${t('adminTabUsers')} (${users.length})` },
-          { id: 'services', label: `🏛️ ${t('adminTabServices')} (${managedServices.length})` },
-          { id: 'feedback', label: `💬 ${t('adminTabFeedback')} (${feedbacks.length})` },
-          { id: 'documents', label: `📄 ${t('adminTabDocuments')} (${documents.length})` },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`admin-tab-btn ${activeTab === tab.id ? 'active' : ''}`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
+        <h1>{t('adminTitle')}</h1>
+        <p>{t('adminSubtitle')}</p>
       </div>
 
       {notice && (
@@ -218,244 +267,266 @@ function AdminDashboard() {
         </div>
       )}
 
+      <div className="admin-tabs">
+        {tabs.map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            className={`admin-tab-btn ${activeTab === tab.key ? 'active' : ''}`}
+            onClick={() => setActiveTab(tab.key)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {loading ? (
         <p>{t('loading')}</p>
       ) : (
         <>
-          {activeTab === 'overview' && (
+          {activeTab === 'Overview' && (
             <div className="admin-stats-grid">
               <div className="admin-stat-card">
-                <span>{t('adminStatTotalUsers')}</span>
-                <strong>{stats.totalUsers}</strong>
+                <div className="admin-stat-label">{t('adminStatTotalUsers')}</div>
+                <p className="admin-stat-value">{stats.totalUsers}</p>
               </div>
               <div className="admin-stat-card">
-                <span>{t('adminStatUploadedDocs')}</span>
-                <strong>{stats.totalDocuments}</strong>
+                <div className="admin-stat-label">{t('adminStatUploadedDocs')}</div>
+                <p className="admin-stat-value">{stats.totalDocuments}</p>
               </div>
               <div className="admin-stat-card">
-                <span>{t('adminStatSavedServices')}</span>
-                <strong>{stats.totalSavedServices}</strong>
+                <div className="admin-stat-label">{t('adminStatSavedServices')}</div>
+                <p className="admin-stat-value">{stats.totalSavedServices}</p>
               </div>
               <div className="admin-stat-card">
-                <span>{t('adminStatTotalFeedback')}</span>
-                <strong>{stats.totalFeedback}</strong>
+                <div className="admin-stat-label">{t('adminStatTotalFeedback')}</div>
+                <p className="admin-stat-value">{stats.totalFeedback}</p>
               </div>
               <div className="admin-stat-card">
-                <span>{t('adminStatPendingFeedback')}</span>
-                <strong>{stats.pendingFeedback}</strong>
+                <div className="admin-stat-label">{t('adminStatPendingFeedback')}</div>
+                <p className="admin-stat-value">{stats.pendingFeedback}</p>
               </div>
               <div className="admin-stat-card">
-                <span>{t('adminStatManagedServices')}</span>
-                <strong>{stats.totalManagedServices}</strong>
+                <div className="admin-stat-label">{t('adminStatManagedServices')}</div>
+                <p className="admin-stat-value">{stats.totalManagedServices}</p>
               </div>
             </div>
           )}
 
-          {activeTab === 'users' && (
-            <div className="admin-panel table-responsive">
-              <table className="table align-middle mb-0">
-                <thead>
-                  <tr>
-                    <th>{t('adminColId')}</th>
-                    <th>{t('adminColName')}</th>
-                    <th>{t('adminColEmail')}</th>
-                    <th>{t('adminColRole')}</th>
-                    <th>{t('adminColStatus')}</th>
-                    <th>{t('adminColActions')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td>{u.id}</td>
-                      <td>{u.full_name}</td>
-                      <td>{u.email}</td>
-                      <td>
-                        <span className={`badge ${u.role === 'admin' ? 'bg-primary' : 'bg-secondary'}`}>
-                          {u.role === 'admin' ? t('roleAdmin') : t('roleUser')}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`badge ${u.is_active === 0 ? 'bg-danger' : 'bg-success'}`}>
-                          {u.is_active === 0 ? t('statusInactive') : t('statusActive')}
-                        </span>
-                      </td>
-                      <td className="d-flex gap-2">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-primary"
-                          onClick={() =>
-                            handleUserUpdate(
-                              u.id,
-                              u.role === 'admin' ? 'user' : 'admin',
-                              u.is_active
-                            )
-                          }
-                        >
-                          {u.role === 'admin' ? t('makeUser') : t('makeAdmin')}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-danger"
-                          onClick={() =>
-                            handleUserUpdate(u.id, u.role, u.is_active === 0 ? 1 : 0)
-                          }
-                        >
-                          {u.is_active === 0 ? t('activate') : t('deactivate')}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {activeTab === 'services' && (
+          {activeTab === 'Users' && (
             <div className="admin-panel">
-              <h4 className="mb-3">{t('adminAddServiceTitle')}</h4>
-              <form className="row g-3 mb-4" onSubmit={handleSaveService}>
-                <div className="col-md-4">
-                  <label className="form-label">{t('adminServiceKeyLabel')}</label>
+              <div className="table-responsive">
+                <table className="table align-middle mb-0">
+                  <thead>
+                    <tr>
+                      <th>{t('adminColId')}</th>
+                      <th>{t('adminColName')}</th>
+                      <th>{t('adminColEmail')}</th>
+                      <th>{t('adminColRole')}</th>
+                      <th>{t('adminColStatus')}</th>
+                      <th>{t('adminColActions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((u) => {
+                      const isSelf = Number(u.id) === Number(currentUser?.id);
+                      return (
+                        <tr key={u.id}>
+                          <td>{u.id}</td>
+                          <td>{u.full_name}</td>
+                          <td>{u.email}</td>
+                          <td>
+                            <span
+                              className={`badge ${u.role === 'admin' ? 'bg-primary' : 'bg-secondary'}`}
+                            >
+                              {u.role === 'admin' ? t('roleAdmin') : t('roleUser')}
+                            </span>
+                          </td>
+                          <td>
+                            <span
+                              className={`badge ${u.is_active ? 'bg-success' : 'bg-danger'}`}
+                            >
+                              {u.is_active ? t('statusActive') : t('statusInactive')}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="d-flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline-primary"
+                                disabled={isSelf && u.role === 'admin'}
+                                onClick={() => handleToggleRole(u)}
+                              >
+                                {u.role === 'admin' ? t('makeUser') : t('makeAdmin')}
+                              </button>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${
+                                  u.is_active ? 'btn-outline-danger' : 'btn-outline-success'
+                                }`}
+                                disabled={isSelf && Boolean(u.is_active)}
+                                onClick={() => handleToggleActive(u)}
+                              >
+                                {u.is_active ? t('deactivate') : t('activate')}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'Services' && (
+            <div className="admin-panel">
+              <h3>{t('adminAddServiceTitle')}</h3>
+              <form className="admin-service-form" onSubmit={handleServiceSubmit}>
+                <div className="profile-form-group">
+                  <label htmlFor="svc-key">{t('adminServiceKeyLabel')}</label>
                   <input
-                    className="form-control"
+                    id="svc-key"
+                    type="text"
                     value={serviceForm.service_key}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, service_key: e.target.value }))
+                      setServiceForm((prev) => ({ ...prev, service_key: e.target.value }))
                     }
+                    placeholder="nid-5"
                     required
                   />
                 </div>
-                <div className="col-md-4">
-                  <label className="form-label">{t('adminCategoryLabel')}</label>
+
+                <div className="profile-form-group">
+                  <label htmlFor="svc-cat">{t('adminCategoryLabel')}</label>
                   <select
-                    className="form-select"
+                    id="svc-cat"
                     value={serviceForm.category_id}
-                    onChange={(e) => {
-                      const map = {
-                        nid: 'NID Services',
-                        'birth-registration': 'Birth Registration',
-                        passport: 'Passport Services',
-                        'driving-licence': 'Driving Licence',
-                        'marriage-registration': 'Marriage Registration',
-                      };
-                      setServiceForm((p) => ({
-                        ...p,
-                        category_id: e.target.value,
-                        category_name: map[e.target.value] || e.target.value,
-                      }));
-                    }}
+                    onChange={(e) =>
+                      setServiceForm((prev) => ({ ...prev, category_id: e.target.value }))
+                    }
                   >
-                    <option value="nid">{categoryTitle('nid', 'NID Services')} (nid)</option>
-                    <option value="birth-registration">
-                      {categoryTitle('birth-registration', 'Birth Registration')} (birth-registration)
-                    </option>
-                    <option value="passport">
-                      {categoryTitle('passport', 'Passport Services')} (passport)
-                    </option>
-                    <option value="driving-licence">
-                      {categoryTitle('driving-licence', 'Driving Licence')} (driving-licence)
-                    </option>
-                    <option value="marriage-registration">
-                      {categoryTitle('marriage-registration', 'Marriage Registration')} (marriage-registration)
-                    </option>
+                    {Object.entries(servicesData).map(([catId, cat]) => (
+                      <option key={catId} value={catId}>
+                        {categoryTitle(catId, cat.title)} ({catId})
+                      </option>
+                    ))}
                   </select>
                 </div>
-                <div className="col-md-4">
-                  <label className="form-label">{t('adminServiceNameLabel')}</label>
+
+                <div className="profile-form-group">
+                  <label htmlFor="svc-name">{t('adminServiceNameLabel')}</label>
                   <input
-                    className="form-control"
+                    id="svc-name"
+                    type="text"
                     value={serviceForm.service_name}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, service_name: e.target.value }))
+                      setServiceForm((prev) => ({ ...prev, service_name: e.target.value }))
                     }
                     required
                   />
                 </div>
-                <div className="col-md-4">
-                  <label className="form-label">{t('adminEstimatedCostLabel')}</label>
+
+                <div className="profile-form-group">
+                  <label htmlFor="svc-cost">{t('adminEstimatedCostLabel')}</label>
                   <input
-                    className="form-control"
+                    id="svc-cost"
+                    type="text"
                     value={serviceForm.estimated_cost}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, estimated_cost: e.target.value }))
+                      setServiceForm((prev) => ({ ...prev, estimated_cost: e.target.value }))
                     }
                   />
                 </div>
-                <div className="col-md-4">
-                  <label className="form-label">{t('adminProcessingTimeLabel')}</label>
+
+                <div className="profile-form-group">
+                  <label htmlFor="svc-time">{t('adminProcessingTimeLabel')}</label>
                   <input
-                    className="form-control"
+                    id="svc-time"
+                    type="text"
                     value={serviceForm.processing_time}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, processing_time: e.target.value }))
+                      setServiceForm((prev) => ({ ...prev, processing_time: e.target.value }))
                     }
                   />
                 </div>
-                <div className="col-md-4">
-                  <label className="form-label">{t('adminOfficialLinkLabel')}</label>
+
+                <div className="profile-form-group">
+                  <label htmlFor="svc-link">{t('adminOfficialLinkLabel')}</label>
                   <input
-                    className="form-control"
+                    id="svc-link"
+                    type="url"
                     value={serviceForm.official_link}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, official_link: e.target.value }))
+                      setServiceForm((prev) => ({ ...prev, official_link: e.target.value }))
                     }
                   />
                 </div>
-                <div className="col-md-6">
-                  <label className="form-label">{t('adminOverviewLabel')}</label>
+
+                <div className="profile-form-group admin-service-form-full">
+                  <label htmlFor="svc-overview">{t('adminOverviewLabel')}</label>
                   <textarea
-                    className="form-control"
+                    id="svc-overview"
                     rows={3}
                     value={serviceForm.overview}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, overview: e.target.value }))
+                      setServiceForm((prev) => ({ ...prev, overview: e.target.value }))
                     }
                   />
                 </div>
-                <div className="col-md-6">
-                  <label className="form-label">{t('adminRequiredDocsLabel')}</label>
+
+                <div className="profile-form-group admin-service-form-full">
+                  <label htmlFor="svc-docs">{t('adminRequiredDocsLabel')}</label>
                   <textarea
-                    className="form-control"
+                    id="svc-docs"
                     rows={3}
-                    value={serviceForm.required_documents}
+                    value={serviceForm.required_documents_text}
                     onChange={(e) =>
-                      setServiceForm((p) => ({ ...p, required_documents: e.target.value }))
+                      setServiceForm((prev) => ({
+                        ...prev,
+                        required_documents_text: e.target.value,
+                      }))
                     }
                   />
                 </div>
-                <div className="col-12">
-                  <button type="submit" className="btn btn-primary">
-                    {t('adminSaveServiceBtn')}
+
+                <div className="admin-service-form-full">
+                  <button
+                    type="submit"
+                    className="account-action-button"
+                    disabled={savingService}
+                  >
+                    {savingService ? t('saving') : t('adminSaveServiceBtn')}
                   </button>
                 </div>
               </form>
 
-              <h5>
-                {t('adminManagedOverrides')} ({managedServices.length})
-              </h5>
+              <h3>{t('adminManagedOverrides')}</h3>
               {managedServices.length === 0 ? (
                 <p className="text-muted mb-0">{t('adminNoManagedServices')}</p>
               ) : (
-                <div className="list-group">
-                  {managedServices.map((srv) => (
-                    <div
-                      key={srv.service_key}
-                      className="list-group-item d-flex justify-content-between align-items-center"
-                    >
-                      <div>
-                        <strong>{serviceName(srv.service_name)}</strong> ({srv.service_key})
-                        <div className="text-muted small">
-                          {categoryTitle(srv.category_id, srv.category_name)}
+                <div className="admin-list">
+                  {managedServices.map((svc) => (
+                    <div className="admin-list-card" key={svc.service_key}>
+                      <div className="admin-list-card-header">
+                        <div>
+                          <h4>
+                            {serviceName(svc.service_name)} ({svc.service_key})
+                          </h4>
+                          <p className="text-muted small mb-1">
+                            {categoryTitle(svc.category_id, svc.category_name)}
+                          </p>
+                          {svc.overview && <p className="mb-0 small">{svc.overview}</p>}
                         </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          onClick={() => handleDeleteManagedService(svc.service_key)}
+                        >
+                          {t('delete')}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-danger"
-                        onClick={() => handleDeleteManagedService(srv.service_key)}
-                      >
-                        {t('delete')}
-                      </button>
                     </div>
                   ))}
                 </div>
@@ -463,38 +534,45 @@ function AdminDashboard() {
             </div>
           )}
 
-          {activeTab === 'feedback' && (
+          {activeTab === 'Feedback' && (
             <div className="admin-panel">
               {feedbacks.length === 0 ? (
                 <p className="text-muted mb-0">{t('adminNoFeedback')}</p>
               ) : (
-                <div className="d-flex flex-column gap-3">
+                <div className="admin-list">
                   {feedbacks.map((fb) => (
-                    <div key={fb.id} className="border rounded p-3">
-                      <div className="d-flex justify-content-between align-items-start mb-2">
+                    <div className="admin-list-card" key={fb.id}>
+                      <div className="admin-list-card-header">
                         <div>
-                          <strong>{fb.subject}</strong>
-                          <div className="text-muted small">
-                            {feedbackTypeLabel(fb.feedback_type)} • {t('adminFeedbackFrom')}{' '}
+                          <h4>
+                            {fb.subject}{' '}
+                            <span className="badge bg-secondary ms-2" style={{ fontSize: '11px' }}>
+                              {feedbackStatusLabel(fb.status)}
+                            </span>
+                          </h4>
+                          <p className="text-muted small mb-1">
+                            {feedbackTypeLabel(fb.feedback_type)} • {t('adminFeedbackFrom')}:{' '}
                             {fb.user_name} ({fb.user_email})
-                          </div>
+                          </p>
                         </div>
-                        <span className="badge bg-info text-dark">
-                          {feedbackStatusLabel(fb.status)}
-                        </span>
                       </div>
+
                       <p className="mb-2">{fb.message}</p>
-                      <div className="d-flex gap-2 flex-wrap">
-                        <input
-                          type="text"
-                          className="form-control form-control-sm"
-                          style={{ maxWidth: '380px' }}
-                          placeholder={t('adminResponsePlaceholder')}
-                          value={replyDrafts[fb.id] ?? fb.admin_response ?? ''}
-                          onChange={(e) =>
-                            setReplyDrafts((p) => ({ ...p, [fb.id]: e.target.value }))
-                          }
-                        />
+
+                      <textarea
+                        className="form-control mb-2"
+                        rows={2}
+                        placeholder={t('adminResponsePlaceholder')}
+                        value={responseDrafts[fb.id] ?? ''}
+                        onChange={(e) =>
+                          setResponseDrafts((prev) => ({
+                            ...prev,
+                            [fb.id]: e.target.value,
+                          }))
+                        }
+                      />
+
+                      <div className="admin-feedback-actions">
                         <button
                           type="button"
                           className="btn btn-sm btn-outline-primary"
@@ -504,7 +582,7 @@ function AdminDashboard() {
                         </button>
                         <button
                           type="button"
-                          className="btn btn-sm btn-success"
+                          className="btn btn-sm btn-outline-success"
                           onClick={() => handleFeedbackUpdate(fb.id, 'resolved')}
                         >
                           {t('markResolved')}
@@ -517,41 +595,45 @@ function AdminDashboard() {
             </div>
           )}
 
-          {activeTab === 'documents' && (
-            <div className="admin-panel table-responsive">
+          {activeTab === 'Documents' && (
+            <div className="admin-panel">
               {documents.length === 0 ? (
                 <p className="text-muted mb-0">{t('adminNoDocs')}</p>
               ) : (
-                <table className="table align-middle mb-0">
-                  <thead>
-                    <tr>
-                      <th>{t('adminColId')}</th>
-                      <th>{t('adminColDocName')}</th>
-                      <th>{t('adminColType')}</th>
-                      <th>{t('adminColOwner')}</th>
-                      <th>{t('adminColAction')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {documents.map((d) => (
-                      <tr key={d.id}>
-                        <td>{d.id}</td>
-                        <td>{d.document_name}</td>
-                        <td>{docTypeOptions[d.document_type] || d.document_type || '—'}</td>
-                        <td>{d.user_name} ({d.user_email})</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() => handleDeleteDocument(d.id)}
-                          >
-                            {t('remove')}
-                          </button>
-                        </td>
+                <div className="table-responsive">
+                  <table className="table align-middle mb-0">
+                    <thead>
+                      <tr>
+                        <th>{t('adminColId')}</th>
+                        <th>{t('adminColDocName')}</th>
+                        <th>{t('adminColType')}</th>
+                        <th>{t('adminColOwner')}</th>
+                        <th>{t('adminColAction')}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {documents.map((doc) => (
+                        <tr key={doc.id}>
+                          <td>{doc.id}</td>
+                          <td>{doc.document_name}</td>
+                          <td>{doc.document_type || t('docsFallbackType')}</td>
+                          <td>
+                            {doc.user_name} ({doc.user_email})
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger"
+                              onClick={() => handleDeleteDocument(doc.id)}
+                            >
+                              {t('delete')}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           )}

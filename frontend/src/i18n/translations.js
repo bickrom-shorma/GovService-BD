@@ -88,6 +88,7 @@ export const translations = {
     creatingAccount: 'Creating account...',
     haveAccount: 'Already have an account?',
     loginLink: 'Login',
+    fullNameRequired: 'Full name is required.',
     passwordMismatch: 'Password and confirm password do not match.',
     passwordMinLength: 'Password must be at least 8 characters long.',
     invalidEmail: 'Please enter a valid email address.',
@@ -421,6 +422,7 @@ export const translations = {
     creatingAccount: 'তৈরি হচ্ছে...',
     haveAccount: 'ইতিমধ্যে অ্যাকাউন্ট আছে?',
     loginLink: 'লগইন করুন',
+    fullNameRequired: 'পূর্ণ নাম দেওয়া আবশ্যক।',
     passwordMismatch: 'পাসওয়ার্ড এবং নিশ্চিত পাসওয়ার্ড মিলছে না।',
     passwordMinLength: 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।',
     invalidEmail: 'সঠিক ইমেইল ঠিকানা দিন।',
@@ -701,7 +703,12 @@ export const serviceTranslationsBn = {
 export const serverMessagesBn = {
   'Full name, email and password are required.': 'পূর্ণ নাম, ইমেইল এবং পাসওয়ার্ড দেওয়া আবশ্যক।',
   'Please provide a valid email address.': 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা দিন।',
+  'Please provide a valid mobile number.': 'অনুগ্রহ করে একটি সঠিক মোবাইল নম্বর দিন।',
   'Password must be at least 8 characters long.': 'পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।',
+  'Password must be between 8 and 128 characters long.': 'পাসওয়ার্ড ৮ থেকে ১২৮ অক্ষরের মধ্যে হতে হবে।',
+  'One or more input fields exceed maximum allowed length.': 'এক বা একাধিক ঘরের লেখা সর্বোচ্চ সীমা অতিক্রম করেছে।',
+  'Invalid JSON request body.': 'অনুরোধের তথ্য সঠিক ফরম্যাটে নেই।',
+  'Invalid request body.': 'অনুরোধের তথ্য সঠিক নয়।',
   'Email already registered.': 'এই ইমেইলটি ইতিমধ্যে নিবন্ধিত রয়েছে।',
   'Registration successful!': 'নিবন্ধন সফল হয়েছে!',
   'Registration failed. Please try again.': 'নিবন্ধন ব্যর্থ হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।',
@@ -716,6 +723,7 @@ export const serverMessagesBn = {
   'Failed to retrieve current user.': 'ব্যবহারকারীর তথ্য পাওয়া যায়নি।',
   'All password fields are required.': 'সবগুলো পাসওয়ার্ড ঘর পূরণ করা আবশ্যক।',
   'New password must be at least 8 characters long.': 'নতুন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।',
+  'New password must be between 8 and 128 characters long.': 'নতুন পাসওয়ার্ড ৮ থেকে ১২৮ অক্ষরের মধ্যে হতে হবে।',
   'New password and confirm password do not match.': 'নতুন পাসওয়ার্ড এবং নিশ্চিত পাসওয়ার্ড মিলছে না।',
   'Current password is incorrect.': 'বর্তমান পাসওয়ার্ডটি সঠিক নয়।',
   'New password must be different from current password.':
@@ -766,8 +774,8 @@ export const serverMessagesBn = {
   'Failed to save service.': 'সেবা সংরক্ষণ করা যায়নি।',
   'Managed service deleted successfully!': 'পরিচালিত সেবা সফলভাবে মুছে ফেলা হয়েছে!',
   'Failed to delete managed service.': 'পরিচালিত সেবা মুছে ফেলা যায়নি।',
-  'AI Assistant is not configured. Please add GEMINI_API_KEY in Settings > Secrets.':
-    'এআই সহায়ক কনফিগার করা নেই। অনুগ্রহ করে অ্যাডমিন সেটিংসে GEMINI_API_KEY যুক্ত করুন।',
+  'AI Assistant is not configured. Please set GEMINI_API_KEY on the server.':
+    'এআই সহায়ক কনফিগার করা নেই। অনুগ্রহ করে সার্ভারে GEMINI_API_KEY যুক্ত করুন।',
   'Please enter a message.': 'অনুগ্রহ করে একটি বার্তা লিখুন।',
   'AI Assistant returned an empty response. Please try again.':
     'এআই সহায়ক কোনো উত্তর দেয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।',

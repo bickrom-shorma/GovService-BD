@@ -1,3 +1,21 @@
+export const AUTH_UNAUTHORIZED_EVENT = 'govservice:auth-unauthorized';
+
+const AUTH_401_IGNORED_PATHS = [
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/change-password',
+];
+
+function notifyIfSessionInvalid(url, status, hadToken, message) {
+  if (!hadToken) return;
+  const path = String(url || '');
+  if (status === 401 && !AUTH_401_IGNORED_PATHS.some((p) => path.startsWith(p))) {
+    window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT, { detail: { status, message } }));
+  } else if (status === 403 && /deactivated/i.test(String(message || ''))) {
+    window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT, { detail: { status, message } }));
+  }
+}
+
 export function getAuthToken() {
   return localStorage.getItem('token') || '';
 }
@@ -26,7 +44,9 @@ export async function apiRequest(url, options = {}) {
     : null;
 
   if (!response.ok) {
-    const error = new Error(data?.message || data?.error || `Request failed (${response.status})`);
+    const errMsg = data?.message || data?.error || `Request failed (${response.status})`;
+    notifyIfSessionInvalid(url, response.status, Boolean(token), errMsg);
+    const error = new Error(errMsg);
     error.status = response.status;
     error.data = data;
     throw error;
@@ -49,7 +69,11 @@ export async function fetchProtectedBlob(url) {
 
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data?.message || `Download failed (${response.status})`);
+    const errMsg = data?.message || `Download failed (${response.status})`;
+    notifyIfSessionInvalid(url, response.status, Boolean(token), errMsg);
+    const error = new Error(errMsg);
+    error.status = response.status;
+    throw error;
   }
 
   return response.blob();

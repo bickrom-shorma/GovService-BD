@@ -29,7 +29,14 @@ function Register() {
     e.preventDefault();
     setError(null);
 
-    if (!EMAIL_REGEX.test(form.email.trim())) {
+    const trimmedName = form.full_name.trim();
+    const trimmedEmail = form.email.trim();
+    if (!trimmedName) {
+      setError({ key: 'fullNameRequired' });
+      return;
+    }
+
+    if (!EMAIL_REGEX.test(trimmedEmail)) {
       setError({ key: 'invalidEmail' });
       return;
     }
