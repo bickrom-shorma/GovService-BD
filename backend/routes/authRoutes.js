@@ -9,6 +9,12 @@ const router = express.Router();
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function isValidPhone(phone) {
+  if (!/^[+\d][\d\s\-()]{5,29}$/.test(phone)) return false;
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
 // User Registration API
 router.post('/register', async (req, res) => {
   try {
@@ -44,6 +50,12 @@ router.post('/register', async (req, res) => {
     if (!EMAIL_REGEX.test(email)) {
       return res.status(400).json({
         message: 'Please provide a valid email address.'
+      });
+    }
+
+    if (phone && !isValidPhone(phone)) {
+      return res.status(400).json({
+        message: 'Please provide a valid mobile number.'
       });
     }
 

@@ -124,12 +124,18 @@ async function executeQuery(q, upper, params) {
   }
 
   if (upper.startsWith('INSERT INTO USERS')) {
+    const email = String(params[1] || '').toLowerCase();
+    if (tables.users.some((u) => u.email.toLowerCase() === email)) {
+      const err = new Error(`Duplicate entry '${email}' for key 'users.email'`);
+      err.code = 'ER_DUP_ENTRY';
+      throw err;
+    }
     const hasRole = upper.includes('ROLE');
     const id = autoInc.users++;
     const user = {
       id,
       full_name: params[0],
-      email: String(params[1] || '').toLowerCase(),
+      email,
       phone: params[2] || null,
       password_hash: params[3],
       role: hasRole ? (params[4] || 'user') : 'user',

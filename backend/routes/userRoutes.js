@@ -4,6 +4,14 @@ const verifyToken = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isValidPhone(phone) {
+  if (!/^[+\d][\d\s\-()]{5,29}$/.test(phone)) return false;
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
 const emptyAddress = {
   division: '',
   district: '',
@@ -28,12 +36,38 @@ function parseAddress(raw) {
     return { ...emptyAddress };
   }
   return {
-    division: String(obj.division || '').trim(),
-    district: String(obj.district || '').trim(),
-    upazila: String(obj.upazila || '').trim(),
-    union: String(obj.union || '').trim(),
-    village: String(obj.village || '').trim(),
+    division: typeof obj.division === 'string' ? obj.division.trim() : '',
+    district: typeof obj.district === 'string' ? obj.district.trim() : '',
+    upazila: typeof obj.upazila === 'string' ? obj.upazila.trim() : '',
+    union: typeof obj.union === 'string' ? obj.union.trim() : '',
+    village: typeof obj.village === 'string' ? obj.village.trim() : '',
   };
+}
+
+function validateInputAddress(raw, fieldLabel) {
+  if (raw === undefined || raw === null) {
+    return { valid: true, value: { ...emptyAddress } };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, message: `${fieldLabel} must be an address object.` };
+  }
+  const fields = ['division', 'district', 'upazila', 'union', 'village'];
+  const clean = { ...emptyAddress };
+  for (const key of fields) {
+    const val = raw[key];
+    if (val === undefined || val === null) {
+      clean[key] = '';
+    } else if (typeof val !== 'string') {
+      return { valid: false, message: `${fieldLabel} fields must be text strings.` };
+    } else {
+      const trimmed = val.trim();
+      if (trimmed.length > 100) {
+        return { valid: false, message: `${fieldLabel} fields must be 100 characters or fewer.` };
+      }
+      clean[key] = trimmed;
+    }
+  }
+  return { valid: true, value: clean };
 }
 
 function formatDateOnly(val) {
@@ -51,9 +85,10 @@ function formatDateOnly(val) {
 
 function normalizeOptionalDate(val) {
   if (val === undefined || val === null) return { valid: true, value: null };
-  const str = String(val).trim();
+  if (typeof val !== 'string') return { valid: false, value: null };
+  const str = val.trim();
   if (!str) return { valid: true, value: null };
-  const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  const match = str.match(/^(\d{4}-\d{2}-\d{2})$/);
   if (!match) return { valid: false, value: null };
   const dateStr = match[1];
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -62,11 +97,25 @@ function normalizeOptionalDate(val) {
     Number.isNaN(parsed.getTime()) ||
     parsed.getUTCFullYear() !== y ||
     parsed.getUTCMonth() + 1 !== m ||
-    parsed.getUTCDate() !== d
+    parsed.getUTCDate() !== d ||
+    parsed.getTime() > Date.now()
   ) {
     return { valid: false, value: null };
   }
   return { valid: true, value: dateStr };
+}
+
+function validateNullableString(val, fieldLabel, maxLength) {
+  if (val === undefined || val === null) return { valid: true, value: null };
+  if (typeof val !== 'string') {
+    return { valid: false, message: `${fieldLabel} must be a valid string.` };
+  }
+  const trimmed = val.trim();
+  if (!trimmed) return { valid: true, value: null };
+  if (maxLength && trimmed.length > maxLength) {
+    return { valid: false, message: `${fieldLabel} must be ${maxLength} characters or fewer.` };
+  }
+  return { valid: true, value: trimmed };
 }
 
 function trimNullable(val) {
@@ -205,7 +254,6 @@ router.put('/profile', verifyToken, async (req, res) => {
     }
 
     const fullName = body.fullName.trim();
-    const phone = trimNullable(body.phone);
 
     if (!fullName) {
       return res.status(400).json({
@@ -219,51 +267,69 @@ router.put('/profile', verifyToken, async (req, res) => {
       });
     }
 
-    if (phone && phone.length > 30) {
+    if (body.email !== undefined && body.email !== null) {
+      if (typeof body.email !== 'string') {
+        return res.status(400).json({ message: 'Please provide a valid email address.' });
+      }
+      const trimmedEmail = body.email.trim();
+      if (trimmedEmail && !EMAIL_REGEX.test(trimmedEmail)) {
+        return res.status(400).json({ message: 'Please provide a valid email address.' });
+      }
+    }
+
+    const phoneCheck = validateNullableString(body.phone, 'Mobile number', 30);
+    if (!phoneCheck.valid) {
+      return res.status(400).json({ message: phoneCheck.message });
+    }
+    const phone = phoneCheck.value;
+    if (phone && !isValidPhone(phone)) {
       return res.status(400).json({
-        message: 'Mobile number must be 30 characters or fewer.'
+        message: 'Please provide a valid mobile number.'
       });
     }
 
-    const nidNumber = trimNullable(body.nidNumber);
-    if (nidNumber && nidNumber.length > 50) {
-      return res.status(400).json({
-        message: 'NID number must be 50 characters or fewer.'
-      });
+    const nidCheck = validateNullableString(body.nidNumber, 'NID number', 50);
+    if (!nidCheck.valid) {
+      return res.status(400).json({ message: nidCheck.message });
     }
+    const nidNumber = nidCheck.value;
 
     const dobCheck = normalizeOptionalDate(body.dateOfBirth);
     if (!dobCheck.valid) {
       return res.status(400).json({
-        message: 'Invalid date of birth format. Please use YYYY-MM-DD.'
+        message: 'Invalid date of birth. Please use YYYY-MM-DD and do not use a future date.'
       });
     }
     const dateOfBirth = dobCheck.value;
 
-    const fatherName = trimNullable(body.fatherName);
-    const motherName = trimNullable(body.motherName);
-    const gender = trimNullable(body.gender);
-    const maritalStatus = trimNullable(body.maritalStatus);
-    const occupation = trimNullable(body.occupation);
+    const fatherCheck = validateNullableString(body.fatherName, 'Father name', 150);
+    if (!fatherCheck.valid) return res.status(400).json({ message: fatherCheck.message });
+    const fatherName = fatherCheck.value;
 
-    if ((fatherName && fatherName.length > 150) || (motherName && motherName.length > 150)) {
-      return res.status(400).json({
-        message: 'Parent names must be 150 characters or fewer.'
-      });
-    }
-    if ((gender && gender.length > 30) || (maritalStatus && maritalStatus.length > 30)) {
-      return res.status(400).json({
-        message: 'Gender and marital status must be 30 characters or fewer.'
-      });
-    }
-    if (occupation && occupation.length > 100) {
-      return res.status(400).json({
-        message: 'Occupation must be 100 characters or fewer.'
-      });
-    }
+    const motherCheck = validateNullableString(body.motherName, 'Mother name', 150);
+    if (!motherCheck.valid) return res.status(400).json({ message: motherCheck.message });
+    const motherName = motherCheck.value;
 
-    const presentAddressObj = parseAddress(body.presentAddress);
-    const permanentAddressObj = parseAddress(body.permanentAddress);
+    const genderCheck = validateNullableString(body.gender, 'Gender', 30);
+    if (!genderCheck.valid) return res.status(400).json({ message: genderCheck.message });
+    const gender = genderCheck.value;
+
+    const maritalCheck = validateNullableString(body.maritalStatus, 'Marital status', 30);
+    if (!maritalCheck.valid) return res.status(400).json({ message: maritalCheck.message });
+    const maritalStatus = maritalCheck.value;
+
+    const occupationCheck = validateNullableString(body.occupation, 'Occupation', 100);
+    if (!occupationCheck.valid) return res.status(400).json({ message: occupationCheck.message });
+    const occupation = occupationCheck.value;
+
+    const presentAddrCheck = validateInputAddress(body.presentAddress, 'Present address');
+    if (!presentAddrCheck.valid) return res.status(400).json({ message: presentAddrCheck.message });
+    const presentAddressObj = presentAddrCheck.value;
+
+    const permanentAddrCheck = validateInputAddress(body.permanentAddress, 'Permanent address');
+    if (!permanentAddrCheck.valid) return res.status(400).json({ message: permanentAddrCheck.message });
+    const permanentAddressObj = permanentAddrCheck.value;
+
     const presentAddressJson = JSON.stringify(presentAddressObj);
     const permanentAddressJson = JSON.stringify(permanentAddressObj);
 
