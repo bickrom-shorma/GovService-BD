@@ -329,6 +329,11 @@ async function executeQuery(q, upper, params) {
     return [rows, []];
   }
 
+  if (upper.includes('FROM SAVED_SERVICES') && upper.includes('WHERE ID = ?') && upper.startsWith('SELECT')) {
+    const id = Number(params[0]);
+    return [tables.saved_services.filter((s) => s.id === id), []];
+  }
+
   if (upper.startsWith('DELETE FROM SAVED_SERVICES WHERE ID = ? AND USER_ID = ?')) {
     const id = Number(params[0]);
     const userId = Number(params[1]);
@@ -365,6 +370,11 @@ async function executeQuery(q, upper, params) {
       .filter((c) => c.user_id === userId && c.service_key === serviceKey && c.document_name === docName)
       .map((c) => ({ id: c.id }));
     return [rows, []];
+  }
+
+  if (upper.includes('FROM DOCUMENT_CHECKLISTS') && upper.includes('WHERE ID = ?') && upper.startsWith('SELECT')) {
+    const id = Number(params[0]);
+    return [tables.document_checklists.filter((c) => c.id === id), []];
   }
 
   if (upper.startsWith('INSERT INTO DOCUMENT_CHECKLISTS')) {

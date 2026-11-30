@@ -4,26 +4,96 @@ const verifyToken = require('../middleware/authMiddleware');
 
 const router = express.Router();
 
+function parsePositiveIntId(raw) {
+  const str = String(raw ?? '').trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
 // Add a Saved Service
 router.post('/', verifyToken, async (req, res) => {
   try {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) {
+      return res.status(400).json({
+        message: 'Invalid request body.'
+      });
+    }
+
     const {
       service_key,
       category_id,
       service_index,
       service_name,
       category_name
-    } = req.body;
+    } = body;
 
-    if (!service_key || !service_name) {
+    if (typeof service_key !== 'string' || typeof service_name !== 'string') {
       return res.status(400).json({
         message: 'Service key and service name are required.'
       });
     }
 
+    const cleanServiceKey = service_key.trim();
+    const cleanServiceName = service_name.trim();
+
+    if (!cleanServiceKey || !cleanServiceName) {
+      return res.status(400).json({
+        message: 'Service key and service name are required.'
+      });
+    }
+
+    if (cleanServiceKey.length > 120) {
+      return res.status(400).json({
+        message: 'Service key must be 120 characters or fewer.'
+      });
+    }
+
+    if (cleanServiceName.length > 255) {
+      return res.status(400).json({
+        message: 'Service name must be 255 characters or fewer.'
+      });
+    }
+
+    let cleanCategoryId = null;
+    if (category_id !== undefined && category_id !== null) {
+      if (typeof category_id !== 'string') {
+        return res.status(400).json({ message: 'Category ID must be a string.' });
+      }
+      const trimmed = category_id.trim();
+      if (trimmed.length > 100) {
+        return res.status(400).json({ message: 'Category ID must be 100 characters or fewer.' });
+      }
+      cleanCategoryId = trimmed || null;
+    }
+
+    let cleanCategoryName = null;
+    if (category_name !== undefined && category_name !== null) {
+      if (typeof category_name !== 'string') {
+        return res.status(400).json({ message: 'Category name must be a string.' });
+      }
+      const trimmed = category_name.trim();
+      if (trimmed.length > 255) {
+        return res.status(400).json({ message: 'Category name must be 255 characters or fewer.' });
+      }
+      cleanCategoryName = trimmed || null;
+    }
+
+    let cleanServiceIndex = null;
+    if (service_index !== undefined && service_index !== null && service_index !== '') {
+      const parsedIndex = Number(service_index);
+      if (!Number.isInteger(parsedIndex) || parsedIndex < 0) {
+        return res.status(400).json({
+          message: 'Service index must be a non-negative integer.'
+        });
+      }
+      cleanServiceIndex = parsedIndex;
+    }
+
     const [existing] = await db.query(
       'SELECT id FROM saved_services WHERE user_id = ? AND service_key = ?',
-      [req.user.id, service_key]
+      [req.user.id, cleanServiceKey]
     );
 
     if (existing.length > 0) {
@@ -38,19 +108,33 @@ router.post('/', verifyToken, async (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
-        service_key,
-        category_id || null,
-        service_index ?? null,
-        service_name,
-        category_name || null
+        cleanServiceKey,
+        cleanCategoryId,
+        cleanServiceIndex,
+        cleanServiceName,
+        cleanCategoryName
       ]
     );
 
     return res.status(201).json({
       message: 'Service saved successfully!',
-      savedServiceId: result.insertId
+      savedServiceId: result.insertId,
+      service: {
+        id: result.insertId,
+        user_id: req.user.id,
+        service_key: cleanServiceKey,
+        category_id: cleanCategoryId,
+        service_index: cleanServiceIndex,
+        service_name: cleanServiceName,
+        category_name: cleanCategoryName
+      }
     });
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        message: 'This service is already saved.'
+      });
+    }
     console.error('Save service error:', error.message);
     return res.status(500).json({
       message: 'Server error while saving service.'
@@ -80,7 +164,12 @@ router.get('/', verifyToken, async (req, res) => {
 // Remove a Saved Service by service_key
 router.delete('/by-key/:serviceKey', verifyToken, async (req, res) => {
   try {
-    const { serviceKey } = req.params;
+    const serviceKey = String(req.params.serviceKey || '').trim();
+    if (!serviceKey || serviceKey.length > 120) {
+      return res.status(400).json({
+        message: 'Invalid service key.'
+      });
+    }
 
     const [result] = await db.query(
       'DELETE FROM saved_services WHERE service_key = ? AND user_id = ?',
@@ -107,18 +196,34 @@ router.delete('/by-key/:serviceKey', verifyToken, async (req, res) => {
 // Remove a Saved Service by ID
 router.delete('/:id', verifyToken, async (req, res) => {
   try {
-    const { id } = req.params;
+    const savedId = parsePositiveIntId(req.params.id);
+    if (!savedId) {
+      return res.status(400).json({
+        message: 'Invalid saved service ID.'
+      });
+    }
 
-    const [result] = await db.query(
-      'DELETE FROM saved_services WHERE id = ? AND user_id = ?',
-      [id, req.user.id]
+    const [rows] = await db.query(
+      'SELECT id, user_id FROM saved_services WHERE id = ?',
+      [savedId]
     );
 
-    if (result.affectedRows === 0) {
+    if (rows.length === 0) {
       return res.status(404).json({
         message: 'Saved service not found.'
       });
     }
+
+    if (Number(rows[0].user_id) !== Number(req.user.id)) {
+      return res.status(403).json({
+        message: 'Access denied. You do not own this saved service.'
+      });
+    }
+
+    await db.query(
+      'DELETE FROM saved_services WHERE id = ? AND user_id = ?',
+      [savedId, req.user.id]
+    );
 
     return res.status(200).json({
       message: 'Saved service removed successfully!'

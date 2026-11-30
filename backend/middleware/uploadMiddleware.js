@@ -25,20 +25,26 @@ const storage = multer.diskStorage({
   }
 });
 
-// Allow specific document formats
+// Allow specific document formats and safe MIME types
+const ALLOWED_MIME_BY_EXT = {
+  '.pdf': new Set(['application/pdf', 'application/x-pdf', 'application/octet-stream']),
+  '.jpg': new Set(['image/jpeg', 'image/jpg', 'image/pjpeg']),
+  '.jpeg': new Set(['image/jpeg', 'image/jpg', 'image/pjpeg']),
+  '.png': new Set(['image/png']),
+  '.doc': new Set(['application/msword', 'application/octet-stream']),
+  '.docx': new Set([
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/zip',
+    'application/octet-stream',
+  ]),
+};
+
 const fileFilter = (req, file, cb) => {
-  const allowedTypes = [
-    '.pdf',
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.doc',
-    '.docx'
-  ];
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const allowedMimes = ALLOWED_MIME_BY_EXT[ext];
+  const mime = String(file.mimetype || '').toLowerCase();
 
-  const ext = path.extname(file.originalname).toLowerCase();
-
-  if (allowedTypes.includes(ext)) {
+  if (allowedMimes && allowedMimes.has(mime)) {
     cb(null, true);
   } else {
     cb(new Error('Only PDF, JPG, PNG and DOC files are allowed.'));

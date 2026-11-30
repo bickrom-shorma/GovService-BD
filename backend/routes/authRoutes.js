@@ -12,14 +12,32 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // User Registration API
 router.post('/register', async (req, res) => {
   try {
-    const full_name = String(req.body.full_name || '').trim();
-    const email = String(req.body.email || '').trim().toLowerCase();
-    const phone = String(req.body.phone || '').trim();
-    const password = String(req.body.password || '');
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    if (
+      typeof body.full_name !== 'string' ||
+      typeof body.email !== 'string' ||
+      typeof body.password !== 'string' ||
+      (body.phone !== undefined && body.phone !== null && typeof body.phone !== 'string')
+    ) {
+      return res.status(400).json({
+        message: 'Full name, email and password are required.'
+      });
+    }
+
+    const full_name = body.full_name.trim();
+    const email = body.email.trim().toLowerCase();
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const password = body.password;
 
     if (!full_name || !email || !password) {
       return res.status(400).json({
         message: 'Full name, email and password are required.'
+      });
+    }
+
+    if (full_name.length > 150 || email.length > 191 || phone.length > 30) {
+      return res.status(400).json({
+        message: 'One or more input fields exceed maximum allowed length.'
       });
     }
 
@@ -29,9 +47,9 @@ router.post('/register', async (req, res) => {
       });
     }
 
-    if (password.length < 8) {
+    if (password.length < 8 || password.length > 128) {
       return res.status(400).json({
-        message: 'Password must be at least 8 characters long.'
+        message: 'Password must be between 8 and 128 characters long.'
       });
     }
 
@@ -76,6 +94,11 @@ router.post('/register', async (req, res) => {
       user
     });
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({
+        message: 'Email already registered.'
+      });
+    }
     console.error('Registration error:', error.message);
     return res.status(500).json({
       message: 'Registration failed. Please try again.'
@@ -86,8 +109,15 @@ router.post('/register', async (req, res) => {
 // User Login API
 router.post('/login', async (req, res) => {
   try {
-    const email = String(req.body.email || '').trim().toLowerCase();
-    const password = String(req.body.password || '');
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    if (typeof body.email !== 'string' || typeof body.password !== 'string') {
+      return res.status(400).json({
+        message: 'Email and password are required.'
+      });
+    }
+
+    const email = body.email.trim().toLowerCase();
+    const password = body.password;
 
     if (!email || !password) {
       return res.status(400).json({
@@ -188,17 +218,25 @@ router.get('/me', verifyToken, async (req, res) => {
 // Change Password API
 router.put('/change-password', verifyToken, async (req, res) => {
   try {
-    const { currentPassword, newPassword, confirmPassword } = req.body;
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const { currentPassword, newPassword, confirmPassword } = body;
 
-    if (!currentPassword || !newPassword || !confirmPassword) {
+    if (
+      typeof currentPassword !== 'string' ||
+      typeof newPassword !== 'string' ||
+      typeof confirmPassword !== 'string' ||
+      !currentPassword ||
+      !newPassword ||
+      !confirmPassword
+    ) {
       return res.status(400).json({
         message: 'All password fields are required.'
       });
     }
 
-    if (String(newPassword).length < 8) {
+    if (newPassword.length < 8 || newPassword.length > 128) {
       return res.status(400).json({
-        message: 'New password must be at least 8 characters long.'
+        message: 'New password must be between 8 and 128 characters long.'
       });
     }
 

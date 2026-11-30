@@ -19,7 +19,36 @@ const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
 
-app.use(cors());
+const allowedCorsOrigins = String(process.env.CORS_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use((req, res, next) => {
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+
+  const corsOptions = {
+    origin: (reqOrigin, callback) => {
+      if (!reqOrigin) return callback(null, true);
+      if (allowedCorsOrigins.includes(reqOrigin)) return callback(null, true);
+      try {
+        const parsed = new URL(reqOrigin);
+        if (
+          (hostHeader && parsed.host.toLowerCase() === hostHeader) ||
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1'
+        ) {
+          return callback(null, true);
+        }
+      } catch {
+        // Invalid Origin header
+      }
+      return callback(null, false);
+    },
+  };
+
+  return cors(corsOptions)(req, res, next);
+});
 app.use(express.json());
 
 // API Routes
@@ -194,6 +223,13 @@ app.get('/{*splat}', (req, res) => {
 
 // Error handling middleware
 app.use((err, req, res, next) => {
+  if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
+    return res.status(400).json({ message: 'Invalid JSON request body.' });
+  }
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({ message: 'Request payload is too large.' });
+  }
+
   console.error('[GovService-BD] Server error:', err.message);
   if (err.code === 'ECONNREFUSED' || err.code === 'PROTOCOL_CONNECTION_LOST') {
     if (req.method === 'GET') {
@@ -201,7 +237,13 @@ app.use((err, req, res, next) => {
     }
     return res.status(503).json({ error: 'Service temporarily unavailable (database offline)' });
   }
-  return res.status(500).json({ message: err.message || 'Internal server error' });
+
+  const statusCode = Number(err.status || err.statusCode);
+  if (statusCode >= 400 && statusCode < 500) {
+    return res.status(statusCode).json({ message: err.message || 'Bad request.' });
+  }
+
+  return res.status(500).json({ message: 'Internal server error' });
 });
 
 async function bootstrapAdminFromEnv() {

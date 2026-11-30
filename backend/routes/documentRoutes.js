@@ -8,6 +8,7 @@ const upload = require('../middleware/uploadMiddleware');
 const router = express.Router();
 
 const uploadDir = path.join(__dirname, '../uploads');
+const RESOLVED_UPLOAD_DIR = path.resolve(uploadDir);
 
 const MIME_BY_EXT = {
   '.pdf': 'application/pdf',
@@ -17,6 +18,49 @@ const MIME_BY_EXT = {
   '.doc': 'application/msword',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
+
+function parsePositiveIntId(raw) {
+  const str = String(raw ?? '').trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+function resolveStoredFilePath(fileName) {
+  if (typeof fileName !== 'string' || !fileName.trim()) {
+    return null;
+  }
+  const safeFileName = path.basename(fileName.trim());
+  if (!safeFileName || safeFileName === '.' || safeFileName === '..') {
+    return null;
+  }
+  const resolvedPath = path.resolve(RESOLVED_UPLOAD_DIR, safeFileName);
+  if (!resolvedPath.startsWith(RESOLVED_UPLOAD_DIR + path.sep)) {
+    return null;
+  }
+  return { safeFileName, resolvedPath };
+}
+
+function isExistingFile(resolvedPath) {
+  if (!resolvedPath) return false;
+  try {
+    return fs.statSync(resolvedPath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function removeUploadedFileSafely(filePath) {
+  if (!filePath) return;
+  try {
+    const resolved = path.resolve(filePath);
+    if (resolved.startsWith(RESOLVED_UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {
+    // Ignore cleanup failure
+  }
+}
 
 let personalDocColumnsCache = null;
 async function getPersonalDocColumns() {
@@ -51,15 +95,51 @@ const handleDocumentUpload = (req, res, next) => {
 // Upload Personal Document
 router.post('/upload', verifyToken, handleDocumentUpload, async (req, res) => {
   try {
-    const document_name = String(req.body.document_name || req.file?.originalname || '').trim();
-    const document_type = String(req.body.document_type || '').trim();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawDocName = body.document_name !== undefined ? body.document_name : req.file?.originalname;
+    const rawDocType = body.document_type;
+
+    if (rawDocName !== undefined && typeof rawDocName !== 'string') {
+      removeUploadedFileSafely(req.file?.path);
+      return res.status(400).json({
+        message: 'Document name must be a valid string.'
+      });
+    }
+    if (rawDocType !== undefined && rawDocType !== null && typeof rawDocType !== 'string') {
+      removeUploadedFileSafely(req.file?.path);
+      return res.status(400).json({
+        message: 'Document type must be a valid string.'
+      });
+    }
+
+    const document_name = String(rawDocName || '').trim();
+    const document_type = String(rawDocType || '').trim();
 
     if (!document_name || !req.file) {
-      if (req.file && fs.existsSync(req.file.path)) {
-        fs.unlinkSync(req.file.path);
-      }
+      removeUploadedFileSafely(req.file?.path);
       return res.status(400).json({
         message: 'Document name and file are required.'
+      });
+    }
+
+    if (document_name.length > 255) {
+      removeUploadedFileSafely(req.file.path);
+      return res.status(400).json({
+        message: 'Document name must be 255 characters or fewer.'
+      });
+    }
+
+    if (document_type.length > 100) {
+      removeUploadedFileSafely(req.file.path);
+      return res.status(400).json({
+        message: 'Document type must be 100 characters or fewer.'
+      });
+    }
+
+    if (Number(req.file.size) <= 0) {
+      removeUploadedFileSafely(req.file.path);
+      return res.status(400).json({
+        message: 'Uploaded file cannot be empty.'
       });
     }
 
@@ -128,13 +208,12 @@ router.post('/upload', verifyToken, handleDocumentUpload, async (req, res) => {
         file_name: req.file.filename,
         file_size: req.file.size,
         mime_type: req.file.mimetype,
+        file_exists: true,
         uploaded_at: new Date().toISOString()
       }
     });
   } catch (error) {
-    if (req.file && fs.existsSync(req.file.path)) {
-      fs.unlinkSync(req.file.path);
-    }
+    removeUploadedFileSafely(req.file?.path);
     console.error('Document upload error:', error.message);
     return res.status(500).json({
       message: 'Document upload failed.'
@@ -153,16 +232,22 @@ router.get('/', verifyToken, async (req, res) => {
       [req.user.id]
     );
 
-    const documents = rows.map((doc) => ({
-      id: doc.id,
-      document_name: doc.document_name,
-      document_type: doc.document_type ?? null,
-      file_name: doc.file_name,
-      file_path: doc.file_path,
-      file_size: doc.file_size ?? null,
-      mime_type: doc.mime_type || MIME_BY_EXT[path.extname(doc.file_name || '').toLowerCase()] || null,
-      uploaded_at: doc.uploaded_at ?? null,
-    }));
+    const documents = rows.map((doc) => {
+      const resolved = resolveStoredFilePath(doc.file_name);
+      const fileExists = resolved ? isExistingFile(resolved.resolvedPath) : false;
+
+      return {
+        id: doc.id,
+        document_name: doc.document_name,
+        document_type: doc.document_type ?? null,
+        file_name: doc.file_name,
+        file_path: doc.file_path,
+        file_size: doc.file_size ?? null,
+        mime_type: doc.mime_type || MIME_BY_EXT[path.extname(doc.file_name || '').toLowerCase()] || null,
+        file_exists: fileExists,
+        uploaded_at: doc.uploaded_at ?? null,
+      };
+    });
 
     return res.status(200).json({
       message: 'Documents retrieved successfully!',
@@ -179,12 +264,18 @@ router.get('/', verifyToken, async (req, res) => {
 // Securely View or Download a Personal Document (Ownership Verified)
 router.get('/:id/download', verifyToken, async (req, res) => {
   try {
-    const documentId = req.params.id;
+    const documentId = parsePositiveIntId(req.params.id);
+    if (!documentId) {
+      return res.status(400).json({
+        message: 'Invalid document ID.'
+      });
+    }
+
     const [documents] = await db.query(
       `SELECT *
        FROM personal_documents
-       WHERE id = ? AND user_id = ?`,
-      [documentId, req.user.id]
+       WHERE id = ?`,
+      [documentId]
     );
 
     if (documents.length === 0) {
@@ -194,30 +285,47 @@ router.get('/:id/download', verifyToken, async (req, res) => {
     }
 
     const doc = documents[0];
-    const safeFileName = path.basename(doc.file_name);
-    const filePath = path.join(uploadDir, safeFileName);
+    if (Number(doc.user_id) !== Number(req.user.id)) {
+      return res.status(403).json({
+        message: 'Access denied. You do not own this document.'
+      });
+    }
 
-    if (!fs.existsSync(filePath)) {
+    const resolved = resolveStoredFilePath(doc.file_name);
+    if (!resolved || !isExistingFile(resolved.resolvedPath)) {
       return res.status(404).json({
         message: 'Document file is missing from storage.'
       });
     }
 
-    const ext = path.extname(safeFileName);
-    const downloadName = doc.document_name.endsWith(ext)
-      ? doc.document_name
-      : `${doc.document_name}${ext}`;
+    const ext = path.extname(resolved.safeFileName);
+    const baseDocName = String(doc.document_name || 'document').replace(/[\r\n"]/g, '_').trim() || 'document';
+    const downloadName = baseDocName.endsWith(ext)
+      ? baseDocName
+      : `${baseDocName}${ext}`;
+    const asciiFallback = downloadName.replace(/[^\x20-\x7E]/g, '_') || `document${ext}`;
     const resolvedMime = doc.mime_type || MIME_BY_EXT[ext.toLowerCase()] || '';
 
     if (req.query.inline === '1') {
       if (resolvedMime) {
         res.setHeader('Content-Type', resolvedMime);
       }
-      res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(downloadName)}"`);
-      return res.sendFile(filePath);
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
+      );
+      return res.sendFile(resolved.resolvedPath, (err) => {
+        if (err && !res.headersSent) {
+          res.status(404).json({ message: 'Document file is missing from storage.' });
+        }
+      });
     }
 
-    return res.download(filePath, downloadName);
+    return res.download(resolved.resolvedPath, downloadName, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ message: 'Document file is missing from storage.' });
+      }
+    });
   } catch (error) {
     console.error('Document download error:', error.message);
     return res.status(500).json({
@@ -229,13 +337,18 @@ router.get('/:id/download', verifyToken, async (req, res) => {
 // Delete Personal Document
 router.delete('/:id', verifyToken, async (req, res) => {
   try {
-    const documentId = req.params.id;
+    const documentId = parsePositiveIntId(req.params.id);
+    if (!documentId) {
+      return res.status(400).json({
+        message: 'Invalid document ID.'
+      });
+    }
 
     const [documents] = await db.query(
-      `SELECT id, file_name
+      `SELECT id, user_id, file_name
        FROM personal_documents
-       WHERE id = ? AND user_id = ?`,
-      [documentId, req.user.id]
+       WHERE id = ?`,
+      [documentId]
     );
 
     if (documents.length === 0) {
@@ -244,8 +357,13 @@ router.delete('/:id', verifyToken, async (req, res) => {
       });
     }
 
-    const safeFileName = path.basename(documents[0].file_name);
-    const filePath = path.join(uploadDir, safeFileName);
+    if (Number(documents[0].user_id) !== Number(req.user.id)) {
+      return res.status(403).json({
+        message: 'Access denied. You do not own this document.'
+      });
+    }
+
+    const resolved = resolveStoredFilePath(documents[0].file_name);
 
     await db.query(
       `DELETE FROM personal_documents
@@ -253,12 +371,19 @@ router.delete('/:id', verifyToken, async (req, res) => {
       [documentId, req.user.id]
     );
 
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    let fileDeleted = false;
+    if (resolved && isExistingFile(resolved.resolvedPath)) {
+      try {
+        fs.unlinkSync(resolved.resolvedPath);
+        fileDeleted = true;
+      } catch (unlinkErr) {
+        console.warn('Physical file cleanup warning:', unlinkErr.message);
+      }
     }
 
     return res.status(200).json({
-      message: 'Document deleted successfully!'
+      message: 'Document deleted successfully!',
+      fileDeleted
     });
   } catch (error) {
     console.error('Document delete error:', error.message);

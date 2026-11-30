@@ -191,8 +191,21 @@ router.put('/profile', verifyToken, async (req, res) => {
       });
     }
 
-    const fullName = String(req.body.fullName || '').trim();
-    const phone = trimNullable(req.body.phone);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!body) {
+      return res.status(400).json({
+        message: 'Invalid request body.'
+      });
+    }
+
+    if (typeof body.fullName !== 'string') {
+      return res.status(400).json({
+        message: 'Full name is required.'
+      });
+    }
+
+    const fullName = body.fullName.trim();
+    const phone = trimNullable(body.phone);
 
     if (!fullName) {
       return res.status(400).json({
@@ -212,14 +225,14 @@ router.put('/profile', verifyToken, async (req, res) => {
       });
     }
 
-    const nidNumber = trimNullable(req.body.nidNumber);
+    const nidNumber = trimNullable(body.nidNumber);
     if (nidNumber && nidNumber.length > 50) {
       return res.status(400).json({
         message: 'NID number must be 50 characters or fewer.'
       });
     }
 
-    const dobCheck = normalizeOptionalDate(req.body.dateOfBirth);
+    const dobCheck = normalizeOptionalDate(body.dateOfBirth);
     if (!dobCheck.valid) {
       return res.status(400).json({
         message: 'Invalid date of birth format. Please use YYYY-MM-DD.'
@@ -227,11 +240,11 @@ router.put('/profile', verifyToken, async (req, res) => {
     }
     const dateOfBirth = dobCheck.value;
 
-    const fatherName = trimNullable(req.body.fatherName);
-    const motherName = trimNullable(req.body.motherName);
-    const gender = trimNullable(req.body.gender);
-    const maritalStatus = trimNullable(req.body.maritalStatus);
-    const occupation = trimNullable(req.body.occupation);
+    const fatherName = trimNullable(body.fatherName);
+    const motherName = trimNullable(body.motherName);
+    const gender = trimNullable(body.gender);
+    const maritalStatus = trimNullable(body.maritalStatus);
+    const occupation = trimNullable(body.occupation);
 
     if ((fatherName && fatherName.length > 150) || (motherName && motherName.length > 150)) {
       return res.status(400).json({
@@ -249,8 +262,8 @@ router.put('/profile', verifyToken, async (req, res) => {
       });
     }
 
-    const presentAddressObj = parseAddress(req.body.presentAddress);
-    const permanentAddressObj = parseAddress(req.body.permanentAddress);
+    const presentAddressObj = parseAddress(body.presentAddress);
+    const permanentAddressObj = parseAddress(body.permanentAddress);
     const presentAddressJson = JSON.stringify(presentAddressObj);
     const permanentAddressJson = JSON.stringify(permanentAddressObj);
 
